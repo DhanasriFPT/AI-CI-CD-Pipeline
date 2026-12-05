@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CI/CD Pipeline Generator Agent</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<header>
+  <h1>CI/CD Pipeline Generator</h1>
+  <span id="repo-badge" class="badge muted">No repository</span>
+</header>
+<div class="layout">
+  <nav id="steps" aria-label="Workflow">
+    <ol>
+      <li data-screen="connect">Repository connection</li>
+      <li data-screen="analysis">Repository analysis</li>
+      <li data-screen="review">Detected technology review</li>
+      <li data-screen="provider">Provider selection</li>
+      <li data-screen="config">Pipeline configuration</li>
+      <li data-screen="plan">Pipeline plan</li>
+      <li data-screen="preview">Generated pipeline preview</li>
+      <li data-screen="validation">Validation results</li>
+      <li data-screen="secrets">Secrets and variables</li>
+      <li data-screen="approve">Approval and save</li>
+      <li data-screen="history">Pipeline history</li>
+      <li data-screen="audit">Audit log</li>
+    </ol>
+  </nav>
+  <main>
+    <div id="notice" class="notice" hidden></div>
+
+    <section id="connect" class="screen">
+      <h2>Repository connection</h2>
+      <p>Enter a local repository path. The agent reads it; it does not modify it.</p>
+      <label>Repository path <input id="repo-path" placeholder="C:\path\to\repo" autocomplete="off"></label>
+      <label>Your name (recorded in the audit log) <input id="user-name" autocomplete="off"></label>
+      <button id="btn-analyze" class="primary">Analyze repository</button>
+    </section>
+
+    <section id="analysis" class="screen" hidden>
+      <h2>Repository analysis</h2>
+      <div id="analysis-summary"></div>
+      <table class="grid"><thead><tr><th>Area</th><th>Detected value</th><th>Evidence</th><th>Status</th><th>Confidence</th></tr></thead>
+        <tbody id="report-body"></tbody></table>
+      <div id="analysis-warnings"></div>
+      <button data-goto="review" class="primary">Review detections</button>
+    </section>
+
+    <section id="review" class="screen" hidden>
+      <h2>Detected technology review</h2>
+      <p>Correct any wrong detection. Corrected commands are still verified against the repository.</p>
+      <div id="components"></div>
+      <h3>Add a correction</h3>
+      <div class="row">
+        <select id="corr-component"></select>
+        <select id="corr-field">
+          <option value="command">Set command</option>
+          <option value="remove_command">Remove command</option>
+          <option value="runtime_version">Runtime version</option>
+          <option value="role">Role</option>
+          <option value="exclude">Exclude component</option>
+        </select>
+        <select id="corr-kind">
+          <option>install</option><option>format</option><option>lint</option><option>typecheck</option>
+          <option>unit_test</option><option>integration_test</option><option>e2e_test</option><option>build</option>
+        </select>
+        <input id="corr-value" placeholder="value (e.g. npm run test:ci)">
+        <button id="btn-add-corr">Add</button>
+      </div>
+      <ul id="corr-list"></ul>
+      <button id="btn-apply-corr">Apply corrections</button>
+      <button data-goto="provider" class="primary">Continue</button>
+    </section>
+
+    <section id="provider" class="screen" hidden>
+      <h2>Provider selection</h2>
+      <div id="provider-list"></div>
+      <button data-goto="config" class="primary">Continue</button>
+    </section>
+
+    <section id="config" class="screen" hidden>
+      <h2>Pipeline configuration</h2>
+      <div class="form">
+        <label>Pipeline name <input id="cfg-name" value="ci"></label>
+        <label>Default branch <input id="cfg-branch" value="main"></label>
+        <fieldset><legend>Tests</legend>
+          <label><input type="checkbox" id="cfg-integration" checked> Run integration tests</label>
+          <label><input type="checkbox" id="cfg-e2e"> Run end-to-end tests</label>
+        </fieldset>
+        <fieldset><legend>Security scans</legend><div id="cfg-scans"></div></fieldset>
+        <fieldset><legend>Deployment (optional)</legend>
+          <label>Deployment target <select id="cfg-target"><option value="">None (CI only)</option></select></label>
+          <label>Container registry <select id="cfg-registry"><option value="">None</option></select></label>
+          <label>Strategy <select id="cfg-strategy"><option value="none">none</option><option value="rolling">rolling</option></select></label>
+          <label>Rollback <select id="cfg-rollback"><option value="manual-redeploy-previous">manual redeploy of previous version (approval required)</option></select></label>
+          <div id="env-list"></div>
+          <div class="row">
+            <input id="env-name" placeholder="environment name, e.g. staging">
+            <select id="env-tier"><option>development</option><option>staging</option><option>production</option></select>
+            <label><input type="checkbox" id="env-approval"> requires approval</label>
+            <button id="btn-add-env">Add environment</button>
+          </div>
+          <p class="muted">Production always requires approval.</p>
+        </fieldset>
+        <label>Notification <select id="cfg-notify"><option value="none">none</option><option value="slack">Slack</option></select></label>
+        <label>Jira issue (optional) <input id="cfg-jira" placeholder="PROJ-123"></label>
+      </div>
+      <button id="btn-plan" class="primary">Build plan</button>
+    </section>
+
+    <section id="plan" class="screen" hidden>
+      <h2>Pipeline plan</h2>
+      <div id="plan-blocking"></div>
+      <table class="grid"><thead><tr><th>Stage</th><th>Category</th><th>Depends on</th><th>Mandatory</th><th>Why</th></tr></thead>
+        <tbody id="plan-body"></tbody></table>
+      <div id="plan-notes"></div>
+      <button id="btn-generate" class="primary">Generate pipeline</button>
+    </section>
+
+    <section id="preview" class="screen" hidden>
+      <h2>Generated pipeline preview</h2>
+      <div id="preview-status"></div>
+      <div class="tabs" role="tablist">
+        <button data-tab="t-pipeline" class="active">Pipeline</button>
+        <button data-tab="t-explain">Explanation</button>
+        <button data-tab="t-secrets">Secrets</button>
+        <button data-tab="t-validation">Validation</button>
+        <button data-tab="t-security">Security</button>
+        <button data-tab="t-changes">Changes</button>
+      </div>
+      <div id="t-pipeline" class="tab"><pre id="pipeline-text"></pre></div>
+      <div id="t-explain" class="tab" hidden><div id="explain-body"></div>
+        <button id="btn-narrative">AI summary (optional, sends plan to Anthropic API)</button><div id="narrative"></div></div>
+      <div id="t-secrets" class="tab" hidden><div id="secrets-body"></div></div>
+      <div id="t-validation" class="tab" hidden><div id="validation-body"></div></div>
+      <div id="t-security" class="tab" hidden><div id="security-body"></div></div>
+      <div id="t-changes" class="tab" hidden><div id="changes-body"></div></div>
+      <div class="actions">
+        <button id="btn-regenerate">Regenerate</button>
+        <button id="btn-compare">Compare with existing pipeline</button>
+        <button id="btn-download">Download</button>
+        <button data-goto="approve" class="primary">Continue to approval</button>
+        <button id="btn-cancel">Cancel</button>
+      </div>
+    </section>
+
+    <section id="validation" class="screen" hidden>
+      <h2>Validation results</h2>
+      <div id="validation-full"></div>
+      <p><button id="btn-provider-lint">Check with the provider's own linter</button>
+        <span class="muted">Opt-in. Sends the pipeline to GitLab, Jenkins or the CircleCI CLI when configured on the server.</span></p>
+    </section>
+
+    <section id="secrets" class="screen" hidden>
+      <h2>Required secrets and variables</h2>
+      <p>Configure these in the provider's secret store. No values are stored by the agent.</p>
+      <div id="secrets-full"></div>
+    </section>
+
+    <section id="approve" class="screen" hidden>
+      <h2>Approval and save</h2>
+      <div id="approve-status"></div>
+      <label><input type="checkbox" id="ack-review"> I reviewed the pipeline, its explanation and validation results.</label>
+      <label><input type="checkbox" id="ack-secrets"> I understand the required secrets/variables and environment approvals must be configured separately.</label>
+      <button id="btn-save" class="primary" disabled>Save as candidate</button>
+      <div id="saved-run"></div>
+      <h3>Optional: install or propose</h3>
+      <label><input type="checkbox" id="ack-overwrite"> Approve overwriting the existing file (shown in Changes)</label>
+      <button id="btn-install" disabled>Write to repository working tree</button>
+      <div class="row">
+        <select id="pr-scm" hidden title="Where the repository is hosted"></select>
+        <input id="pr-owner" placeholder="GitHub owner"><input id="pr-repo" placeholder="repository">
+        <button id="btn-pr" disabled>Create draft pull request</button>
+      </div>
+      <p class="muted">Nothing is committed, pushed, merged or deployed by the agent.</p>
+    </section>
+
+    <section id="history" class="screen" hidden>
+      <h2>Pipeline history</h2>
+      <table class="grid"><thead><tr><th>Run</th><th>Repository</th><th>File</th><th>Validation</th><th>Status</th><th>Approved by</th><th></th></tr></thead>
+        <tbody id="history-body"></tbody></table>
+    </section>
+
+    <section id="audit" class="screen" hidden>
+      <h2>Audit log</h2>
+      <table class="grid"><thead><tr><th>Time (UTC)</th><th>Event</th><th>User</th><th>Repository</th><th>Details</th></tr></thead>
+        <tbody id="audit-body"></tbody></table>
+    </section>
+  </main>
+</div>
+<script src="/static/app.js"></script>
+</body>
+</html>

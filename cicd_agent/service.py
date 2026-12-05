@@ -1,0 +1,236 @@
+"""Agent service: orchestrates scan -> review -> plan -> generate -> validate -> approve -> save.
+
+All state lives in a state directory owned by the agent. The analysed repository
+is never modified unless the user explicitly approves installing a candidate,
+and an existing file is never overwritten without a separate explicit approval.
+"""
+
+from __future__ import annotations
+
+import difflib
+import json
+import shutil
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from . import explain
+from .audit import AuditLog, content_sha256
+from .corrections import Correction, apply as apply_corrections
+from .detectors import analyze, discovery_report
+from .model import RepoProfile
+from .plan import PipelinePlan, Requirements
+from .planner import build_plan
+from .providers import registry
+from .providers.base import GeneratedPipeline
+from .scanner import RepoInventory, scan
+from .validator import ValidationReport, validate
+
+
+class ApprovalError(PermissionError):
+    pass
+
+
+class Run(BaseModel):
+    run_id: str
+    created_at: str
+    repository: str
+    repo_path: str
+    provider: str
+    output_path: str
+    content_sha256: str
+    validation_status: str
+    status: str = "candidate"  # candidate | installed | rejected
+    approved_by: str | None = None
+    jira_issue: str | None = None
+    history: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class GenerationResult(BaseModel):
+    plan: PipelinePlan
+    pipeline: GeneratedPipeline | None
+    validation: ValidationReport | None
+    explanation: list[dict[str, Any]]
+    secrets: list[dict[str, Any]]
+    existing_file: bool
+    diff: str | None = None
+
+
+def _merge_plan_warnings(report: ValidationReport, plan: PipelinePlan) -> None:
+    from .providers.base import Issue
+    for w in plan.warnings:
+        report.issues.append(Issue(severity="warning", category="workflow", rule="plan-warning", message=w))
+    if report.status == "VALID" and plan.warnings:
+        report.status = "VALID WITH WARNINGS"
+
+
+class AgentService:
+    def __init__(self, state_dir: str | Path):
+        self.state_dir = Path(state_dir)
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        self.audit = AuditLog(self.state_dir)
+
+    # ------------------------------------------------------------------ analysis
+    def analyze(self, repo_path: str, *, user: str | None = None,
+                corrections: list[Correction] | None = None) -> tuple[RepoProfile, RepoInventory]:
+        profile, inv = analyze(repo_path)
+        if corrections:
+            profile = apply_corrections(profile, corrections)
+        self.audit.record("repository_analyzed", user=user, repository=profile.name,
+                          detected_stack=[{"component": c.name, "ecosystem": c.ecosystem, "frameworks": c.frameworks}
+                                          for c in profile.components],
+                          corrections=len(profile.corrections), secret_findings=len(profile.secret_hits))
+        return profile, inv
+
+    @staticmethod
+    def report(profile: RepoProfile) -> list[dict[str, Any]]:
+        return discovery_report(profile)
+
+    # ------------------------------------------------------------------ generation
+    def generate(self, profile: RepoProfile, inv: RepoInventory, req: Requirements, *,
+                 user: str | None = None) -> GenerationResult:
+        provider = registry.get(req.provider)
+        plan = build_plan(profile, req)
+        if plan.blocking_issues:
+            self.audit.record("generation_blocked", user=user, repository=profile.name, provider=req.provider,
+                              blocking_issues=plan.blocking_issues)
+            return GenerationResult(plan=plan, pipeline=None, validation=None, explanation=[], secrets=[],
+                                    existing_file=False)
+        pipeline = provider.generate_pipeline(plan, profile)
+        report = validate(pipeline.content, provider_id=req.provider, inventory=inv, plan=plan)
+        _merge_plan_warnings(report, plan)
+        existing = inv.exists(pipeline.path)
+        diff = None
+        if existing:
+            old = inv.read_text(pipeline.path) or ""
+            diff = "".join(difflib.unified_diff(old.splitlines(True), pipeline.content.splitlines(True),
+                                                f"a/{pipeline.path}", f"b/{pipeline.path} (candidate)"))
+        result = GenerationResult(
+            plan=plan, pipeline=pipeline, validation=report, explanation=explain.explain_plan(plan),
+            secrets=[m.model_dump() for m in provider.map_secrets(plan)], existing_file=existing, diff=diff)
+        self.audit.record("pipeline_generated", user=user, repository=profile.name, provider=req.provider,
+                          generated_file=pipeline.path, pipeline_version=pipeline.generator_version,
+                          content_sha256=content_sha256(pipeline.content), validation_result=report.status,
+                          security_warnings=[i.rule for i in report.issues
+                                             if i.category == "security" and i.severity != "info"],
+                          existing_file_conflict=existing)
+        return result
+
+    def provider_lint(self, report, content: str, provider_id: str, *, user: str | None = None,
+                      repository: str | None = None, env: dict[str, str] | None = None, **kw):
+        """Opt-in: check `content` with the provider's own linter and record the result on `report`.
+
+        The content leaves this machine (GitLab, Jenkins or CircleCI). The caller must have the user's
+        explicit request; the attempt and its outcome are audited (never the content or credentials).
+        """
+        from . import provider_lint
+        result = provider_lint.lint(provider_id, content, env=env, **kw)
+        provider_lint.apply(report, result)
+        self.audit.record("provider_lint", user=user, repository=repository, provider=provider_id,
+                          tool=result.tool, outcome=result.status, detail=result.detail,
+                          content_sha256=content_sha256(content), validation_result=report.status)
+        return result
+
+    # ------------------------------------------------------------------ candidates
+    def save_candidate(self, result: GenerationResult, repo_path: str, *, user: str | None = None,
+                       jira_issue: str | None = None) -> Run:
+        if result.pipeline is None or result.validation is None:
+            raise ApprovalError("Nothing to save: generation was blocked.")
+        if result.validation.status == "INVALID":
+            raise ApprovalError("Refusing to save an INVALID pipeline as a candidate. Fix the errors first.")
+        run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
+        d = self.state_dir / "candidates" / run_id
+        target = d / result.pipeline.path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(result.pipeline.content, encoding="utf-8", newline="\n")
+        (d / "plan.json").write_text(result.plan.model_dump_json(indent=2), encoding="utf-8")
+        (d / "validation.json").write_text(result.validation.model_dump_json(indent=2), encoding="utf-8")
+        (d / "EXPLANATION.md").write_text(explain.render_markdown(result.plan), encoding="utf-8")
+        run = Run(run_id=run_id, created_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                  repository=result.plan.repository, repo_path=str(Path(repo_path).resolve()),
+                  provider=result.pipeline.provider, output_path=result.pipeline.path,
+                  content_sha256=content_sha256(result.pipeline.content),
+                  validation_status=result.validation.status, jira_issue=jira_issue)
+        run.history.append({"at": run.created_at, "event": "saved_as_candidate", "user": user})
+        self._write_run(run)
+        self.audit.record("candidate_saved", user=user, repository=run.repository, provider=run.provider,
+                          generated_file=run.output_path, run_id=run_id, content_sha256=run.content_sha256,
+                          validation_result=run.validation_status, approval_decision="pending")
+        return run
+
+    def candidate_content(self, run_id: str) -> str:
+        run = self.get_run(run_id)
+        return (self.state_dir / "candidates" / run_id / run.output_path).read_text(encoding="utf-8")
+
+    def install(self, run_id: str, *, approved_by: str, approve: bool,
+                overwrite_existing_approved: bool = False) -> Run:
+        """Copy an approved candidate into the repository working tree. Never commits or pushes."""
+        run = self.get_run(run_id)
+        if not approve or not approved_by.strip():
+            raise ApprovalError("Installing a candidate requires explicit approval and an approver name.")
+        if run.status != "candidate":
+            raise ApprovalError(f"Run {run_id} is already {run.status}.")
+        content = self.candidate_content(run_id)
+        if content_sha256(content) != run.content_sha256:
+            raise ApprovalError("Candidate file changed after validation; regenerate and re-validate.")
+        report = validate(content, provider_id=run.provider, inventory=scan(run.repo_path))
+        if report.status == "INVALID":
+            raise ApprovalError("Re-validation against the current repository failed; not installing.")
+        dest = Path(run.repo_path) / run.output_path
+        backup = None
+        if dest.exists():
+            if not overwrite_existing_approved:
+                self.audit.record("install_refused", user=approved_by, repository=run.repository, run_id=run_id,
+                                  reason="existing file; overwrite not approved", approval_decision="refused")
+                raise ApprovalError(f"{run.output_path} already exists in the repository. Review the diff and "
+                                    "approve the overwrite explicitly, or choose a different pipeline name.")
+            backup = self.state_dir / "backups" / run_id / run.output_path
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(dest, backup)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(content, encoding="utf-8", newline="\n")
+        run.status = "installed"
+        run.approved_by = approved_by
+        run.history.append({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "event": "installed",
+                            "user": approved_by, "overwrote_existing": backup is not None})
+        self._write_run(run)
+        self.audit.record("candidate_installed", user=approved_by, repository=run.repository, run_id=run_id,
+                          generated_file=run.output_path, approval_decision="approved",
+                          overwrote_existing=backup is not None, backup=str(backup) if backup else None,
+                          note="Written to working tree only; not committed or pushed.")
+        return run
+
+    def reject(self, run_id: str, *, user: str, reason: str = "") -> Run:
+        run = self.get_run(run_id)
+        run.status = "rejected"
+        run.history.append({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "event": "rejected",
+                            "user": user, "reason": reason})
+        self._write_run(run)
+        self.audit.record("candidate_rejected", user=user, repository=run.repository, run_id=run_id,
+                          approval_decision="rejected", reason=reason)
+        return run
+
+    # ------------------------------------------------------------------ history
+    def _write_run(self, run: Run) -> None:
+        p = self.state_dir / "candidates" / run.run_id / "run.json"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(run.model_dump_json(indent=2), encoding="utf-8")
+
+    def get_run(self, run_id: str) -> Run:
+        if not run_id.replace("-", "").replace("T", "").replace("Z", "").isalnum():
+            raise KeyError(run_id)
+        p = self.state_dir / "candidates" / run_id / "run.json"
+        if not p.exists():
+            raise KeyError(run_id)
+        return Run.model_validate(json.loads(p.read_text(encoding="utf-8")))
+
+    def runs(self) -> list[Run]:
+        d = self.state_dir / "candidates"
+        if not d.exists():
+            return []
+        out = [Run.model_validate(json.loads((p / "run.json").read_text(encoding="utf-8")))
+               for p in sorted(d.iterdir(), reverse=True) if (p / "run.json").exists()]
+        return out
