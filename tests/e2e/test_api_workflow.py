@@ -408,3 +408,16 @@ def test_invalid_session_limits_are_rejected_at_startup(tmp_path, monkeypatch, v
     monkeypatch.setenv(var, value)
     with pytest.raises(ValueError, match=var):
         create_app(tmp_path / "state")
+
+
+# ----------------------------------------------------------------------------- cross-site simple requests
+@pytest.mark.parametrize("ctype", ["text/plain", "application/x-www-form-urlencoded", None])
+def test_bodies_without_a_json_content_type_are_never_parsed(client, tmp_path, ctype):
+    """A browser sends these cross-site without a CORS preflight; they must not reach the handlers."""
+    import json as _json
+    body = _json.dumps({"approved_by": "x", "approve": True, "owner": "o", "repo": "r"})
+    headers = {"Content-Type": ctype} if ctype else {}
+    r = client.post("/api/runs/20250101T000000Z-abcdef12/pull-request", content=body, headers=headers)
+    assert r.status_code == 422, (ctype, r.status_code)
+    r = client.post("/api/analyze", content=_json.dumps({"repo_path": str(tmp_path)}), headers=headers)
+    assert r.status_code == 422

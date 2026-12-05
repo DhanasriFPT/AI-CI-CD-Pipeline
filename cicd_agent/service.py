@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import os
 import shutil
 import uuid
 from datetime import datetime, timezone
@@ -59,6 +60,41 @@ class GenerationResult(BaseModel):
     diff: str | None = None
 
 
+def link_in_path(root: str | Path, rel: str) -> str | None:
+    """First part of root/rel (repository-relative) that is a symbolic link or junction, else None.
+
+    The scanner skips links, so a linked output path (a committed `Jenkinsfile` symlink, or `.github`
+    pointing elsewhere) would look like a new file and be written through to wherever it points.
+    """
+    cur = Path(root)
+    for part in Path(rel).parts:
+        cur = cur / part
+        if cur.is_symlink() or (hasattr(cur, "is_junction") and cur.is_junction()):
+            return cur.relative_to(root).as_posix()
+    return None
+
+
+def safe_destination(root: str | Path, rel: str) -> Path:
+    """Path inside the repository to write `rel` to; refuses links and anything resolving outside it."""
+    base = Path(root).resolve()
+    link = link_in_path(base, rel)
+    if link:
+        raise ApprovalError(f"{link} is a symbolic link or junction in the repository; refusing to write "
+                            f"{rel} through it.")
+    dest = base / rel
+    if not dest.resolve().is_relative_to(base):
+        raise ApprovalError(f"{rel} resolves outside the repository; refusing to write it.")
+    return dest
+
+
+def _write_no_follow(dest: Path, content: str) -> None:
+    """Create/truncate `dest` without following a final symlink where the OS supports it."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(dest, flags, 0o644)
+    with os.fdopen(fd, "wb") as f:
+        f.write(content.encode("utf-8"))
+
+
 def _merge_plan_warnings(report: ValidationReport, plan: PipelinePlan) -> None:
     from .providers.base import Issue
     for w in plan.warnings:
@@ -102,6 +138,15 @@ class AgentService:
         pipeline = provider.generate_pipeline(plan, profile)
         report = validate(pipeline.content, provider_id=req.provider, inventory=inv, plan=plan)
         _merge_plan_warnings(report, plan)
+        link = link_in_path(profile.root, pipeline.path)
+        if link:
+            from .providers.base import Issue
+            report.issues.append(Issue(
+                severity="error", category="security", rule="output-path-link",
+                message=f"{link} is a symbolic link or junction in the repository. The candidate would be "
+                        "written to wherever it points, so it cannot be saved or installed here.",
+                location=pipeline.path))
+            report.status = "INVALID"
         existing = inv.exists(pipeline.path)
         diff = None
         if existing:
@@ -179,7 +224,12 @@ class AgentService:
         report = validate(content, provider_id=run.provider, inventory=scan(run.repo_path))
         if report.status == "INVALID":
             raise ApprovalError("Re-validation against the current repository failed; not installing.")
-        dest = Path(run.repo_path) / run.output_path
+        try:
+            dest = safe_destination(run.repo_path, run.output_path)
+        except ApprovalError as e:
+            self.audit.record("install_refused", user=approved_by, repository=run.repository, run_id=run_id,
+                              reason=str(e), approval_decision="refused")
+            raise
         backup = None
         if dest.exists():
             if not overwrite_existing_approved:
@@ -191,7 +241,8 @@ class AgentService:
             backup.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(dest, backup)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(content, encoding="utf-8", newline="\n")
+        safe_destination(run.repo_path, run.output_path)  # nothing was swapped for a link meanwhile
+        _write_no_follow(dest, content)
         run.status = "installed"
         run.approved_by = approved_by
         run.history.append({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "event": "installed",

@@ -12,7 +12,7 @@ dependencies = [
   "pydantic>=2.6",
   "jsonschema>=4.20",
   "httpx>=0.27",
-  "fastapi>=0.110",
+  "fastapi>=0.162.4",  # strict_content_type: JSON bodies only from JSON requests
   "uvicorn>=0.29",
 ]
 

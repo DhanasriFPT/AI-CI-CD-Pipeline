@@ -157,7 +157,9 @@ def create_app(state_dir: str | os.PathLike[str] | None = None, *,
     integrations = build_integrations()
     sessions = SessionStore(_env_int("CICD_AGENT_MAX_SESSIONS", 50),
                             _env_int("CICD_AGENT_SESSION_TTL_SECONDS", 7200, minimum=60), clock)
-    app = FastAPI(title="CI/CD Pipeline Generator Agent", version="0.1.0")
+    # strict_content_type: a cross-site page can send text/plain or no Content-Type without a CORS
+    # preflight; such bodies must never be parsed as JSON. Explicit so a default change cannot undo it.
+    app = FastAPI(title="CI/CD Pipeline Generator Agent", version="0.1.0", strict_content_type=True)
     hosts = allowed_hosts(extra_hosts)
 
     @app.middleware("http")

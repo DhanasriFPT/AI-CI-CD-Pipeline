@@ -51,6 +51,7 @@
 - The analysed repository is read-only.
 - Candidates live in the state directory.
 - Installing a candidate needs an approver and passes re-validation. Overwriting an existing file needs a separate approval and keeps a backup.
+- Install never writes through a link: if any part of the output path (for example a committed `Jenkinsfile` symlink, or `.github` / `.circleci` pointing elsewhere) is a symbolic link or Windows junction, or the path resolves outside the repository, install is refused and audited. The check runs again just before writing, and the file is opened with `O_NOFOLLOW` where the OS has it. Generation marks such a candidate INVALID (`output-path-link`), so it is never shown as a new file and cannot be saved. Found by the branch security review: previously the pipeline was written wherever the link pointed.
 - Opening a pull request also re-validates the candidate against the repository's working tree as it is at that moment. If the repository is gone, or the candidate is now INVALID (for example a file its commands use was deleted), nothing is sent and a `pull_request_refused` audit event is recorded. The check uses the local working tree, which may differ from the remote base branch; the PR body says so.
 - It is then validated against the target branch on the host (read-only: the file tree plus only the files
   the checks read). GitHub reads one commit snapshot (the branch's commit, its tree, contents at that commit);
@@ -80,7 +81,8 @@
 - Analysis sessions (repository profile and file list) are held in memory, capped
   (`CICD_AGENT_MAX_SESSIONS`, default 50, least recently used dropped) and expired when idle
   (`CICD_AGENT_SESSION_TTL_SECONDS`, default 7200), so repeated analyses cannot grow memory without bound.
-- Bodies are parsed only from JSON requests (FastAPI rejects `text/plain` and form bodies with 422),
+- Bodies are parsed only from JSON requests: `strict_content_type=True` is set explicitly and FastAPI is
+  pinned to >= 0.162.4 (the version verified), so `text/plain`, form and Content-Type-less bodies get 422,
   and no CORS headers are sent, so other sites cannot post to the API from a browser.
 
 **Integrations**
