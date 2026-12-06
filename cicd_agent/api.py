@@ -70,6 +70,7 @@ class PullRequestIn(BaseModel):
     repo: str
     base_branch: str = "main"
     jira_issue: str | None = None
+    overwrite_existing_approved: bool = False
     scm: Literal["github", "gitlab", "bitbucket", "azure-repos", "bitbucket-dc", "azure-devops-server"] | None = None  # default: the provider's usual host
 
 
@@ -310,6 +311,8 @@ def create_app(state_dir: str | os.PathLike[str] | None = None, *,
             return svc.reject(run_id, user=body.user, reason=body.reason).model_dump(mode="json")
         except KeyError as e:
             raise HTTPException(404, "Unknown run") from e
+        except ApprovalError as e:
+            raise HTTPException(409, str(e)) from e
 
     @app.post("/api/runs/{run_id}/pull-request")
     def pull_request(run_id: str, body: PullRequestIn):
@@ -317,6 +320,7 @@ def create_app(state_dir: str | os.PathLike[str] | None = None, *,
             return integrations.create_pull_request(svc, run_id, approved_by=body.approved_by, approve=body.approve,
                                                     owner=body.owner, repo=body.repo,
                                                     base_branch=body.base_branch, jira_issue=body.jira_issue,
+                                                    overwrite_existing_approved=body.overwrite_existing_approved,
                                                     scm=body.scm)
         except KeyError as e:
             raise HTTPException(404, "Unknown run") from e

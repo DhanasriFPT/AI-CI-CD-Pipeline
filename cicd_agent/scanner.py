@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import stat
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -102,6 +103,22 @@ class RemoteInventory(RepoInventory):
         return cache[rel]
 
 
+def is_link(p: str | os.PathLike[str]) -> bool:
+    """True for a symbolic link or a Windows junction (Path.is_symlink() does not report junctions,
+    and Path.is_junction() only exists from Python 3.12)."""
+    p = Path(p)
+    if p.is_symlink():
+        return True
+    if os.name != "nt":
+        return False
+    try:
+        st = os.lstat(p)
+    except OSError:
+        return False
+    is_reparse_point = bool(getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+    return is_reparse_point and getattr(st, "st_reparse_tag", 0) == stat.IO_REPARSE_TAG_MOUNT_POINT
+
+
 def included(rel: str) -> bool:
     """The local scan's filter (ignored directories, binary files) applied to a repository-relative path."""
     parts = normalize(rel).split("/")
@@ -141,7 +158,7 @@ def scan(root: str | os.PathLike[str], max_files: int = 50_000) -> RepoInventory
         for d in dirnames:
             if d in IGNORED_DIRS or d.endswith(".egg-info"):
                 inv.skipped_dirs.add(d)
-            elif (Path(dirpath) / d).is_symlink():
+            elif is_link(Path(dirpath) / d):
                 inv.skipped_dirs.add(d)
             else:
                 kept.append(d)
@@ -150,7 +167,7 @@ def scan(root: str | os.PathLike[str], max_files: int = 50_000) -> RepoInventory
             if Path(fn).suffix.lower() in BINARY_EXTENSIONS:
                 continue
             full = Path(dirpath) / fn
-            if full.is_symlink():
+            if is_link(full):
                 continue
             rel = fn if rel_dir == "." else f"{rel_dir}/{fn}"
             inv.files.append(rel)

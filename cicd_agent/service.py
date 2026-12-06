@@ -27,7 +27,7 @@ from .plan import PipelinePlan, Requirements
 from .planner import build_plan
 from .providers import registry
 from .providers.base import GeneratedPipeline
-from .scanner import RepoInventory, scan
+from .scanner import RepoInventory, ScanError, is_link, scan
 from .validator import ValidationReport, validate
 
 
@@ -69,7 +69,7 @@ def link_in_path(root: str | Path, rel: str) -> str | None:
     cur = Path(root)
     for part in Path(rel).parts:
         cur = cur / part
-        if cur.is_symlink() or (hasattr(cur, "is_junction") and cur.is_junction()):
+        if is_link(cur):
             return cur.relative_to(root).as_posix()
     return None
 
@@ -221,15 +221,17 @@ class AgentService:
         content = self.candidate_content(run_id)
         if content_sha256(content) != run.content_sha256:
             raise ApprovalError("Candidate file changed after validation; regenerate and re-validate.")
-        report = validate(content, provider_id=run.provider, inventory=scan(run.repo_path))
+        try:
+            inventory = scan(run.repo_path)
+        except ScanError as e:
+            self.audit.record("install_refused", user=approved_by, repository=run.repository, run_id=run_id,
+                              reason="repository working tree unavailable for re-validation",
+                              approval_decision="refused")
+            raise ApprovalError(f"Cannot re-validate the candidate: {e}. Analyze the repository again.") from e
+        report = validate(content, provider_id=run.provider, inventory=inventory)
         if report.status == "INVALID":
             raise ApprovalError("Re-validation against the current repository failed; not installing.")
-        try:
-            dest = safe_destination(run.repo_path, run.output_path)
-        except ApprovalError as e:
-            self.audit.record("install_refused", user=approved_by, repository=run.repository, run_id=run_id,
-                              reason=str(e), approval_decision="refused")
-            raise
+        dest = self._safe_destination_audited(run, approved_by)
         backup = None
         if dest.exists():
             if not overwrite_existing_approved:
@@ -241,7 +243,7 @@ class AgentService:
             backup.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(dest, backup)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        safe_destination(run.repo_path, run.output_path)  # nothing was swapped for a link meanwhile
+        self._safe_destination_audited(run, approved_by)  # nothing was swapped for a link meanwhile
         _write_no_follow(dest, content)
         run.status = "installed"
         run.approved_by = approved_by
@@ -254,8 +256,18 @@ class AgentService:
                           note="Written to working tree only; not committed or pushed.")
         return run
 
+    def _safe_destination_audited(self, run: Run, user: str) -> Path:
+        try:
+            return safe_destination(run.repo_path, run.output_path)
+        except ApprovalError as e:
+            self.audit.record("install_refused", user=user, repository=run.repository, run_id=run.run_id,
+                              reason=str(e), approval_decision="refused")
+            raise
+
     def reject(self, run_id: str, *, user: str, reason: str = "") -> Run:
         run = self.get_run(run_id)
+        if run.status != "candidate":
+            raise ApprovalError(f"Run {run_id} is already {run.status}; only candidates can be rejected.")
         run.status = "rejected"
         run.history.append({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "event": "rejected",
                             "user": user, "reason": reason})

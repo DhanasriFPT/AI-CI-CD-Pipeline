@@ -240,7 +240,7 @@ async function createPR() {
   if (!confirm(`Create a DRAFT ${kind} with this pipeline?`)) return;
   const r = await api("POST", `/api/runs/${state.run.run_id}/pull-request`, { approved_by: user, approve: true,
     owner: $("pr-owner").value.trim(), repo: $("pr-repo").value.trim(), base_branch: $("cfg-branch").value.trim(),
-    jira_issue: $("cfg-jira").value.trim() || null, scm });
+    jira_issue: $("cfg-jira").value.trim() || null, scm, overwrite_existing_approved: $("ack-overwrite").checked });
   notice(`Draft ${kind.split(" on ")[0]} created: ${r.pull_request.url}. `
     + `Check against ${$("cfg-branch").value.trim() || "main"}: ${r.remote_validation || "NOT EXECUTED"}`);
 }
