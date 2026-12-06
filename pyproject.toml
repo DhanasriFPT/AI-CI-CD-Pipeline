@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cicd-agent"
+version = "0.1.0"
+description = "Repository-aware, validated, explainable CI/CD pipeline generator agent"
+requires-python = ">=3.11"
+dependencies = [
+  "pyyaml>=6.0",
+  "pydantic>=2.6",
+  "jsonschema>=4.20",
+  "httpx>=0.27",
+  "fastapi>=0.162.4",  # strict_content_type: JSON bodies only from JSON requests
+  "uvicorn>=0.29",
+]
+
+[project.optional-dependencies]
+llm = ["anthropic>=0.40"]
+test = ["pytest>=8"]
+
+[project.scripts]
+cicd-agent = "cicd_agent.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["cicd_agent*"]
+
+[tool.setuptools.package-data]
+cicd_agent = ["providers/*.json", "providers/github_actions/*.json", "providers/gitlab_ci/*.json",
+              "providers/azure_pipelines/*.json", "providers/bitbucket_pipelines/*.json", "providers/circleci/*.json", "web/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+norecursedirs = ["fixtures", ".*", "build", "dist"]
+markers = [
+  "integration: runs the agent against fixture repositories",
+  "e2e: drives the HTTP API end to end",
+  "negative: failure and unsafe-input scenarios",
+]

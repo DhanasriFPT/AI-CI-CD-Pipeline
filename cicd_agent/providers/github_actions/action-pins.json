@@ -1,0 +1,74 @@
+{
+  "resolved_at": "2026-12-04T10:00:40+00:00",
+  "method": "git ls-remote --tags (annotated tags peeled)",
+  "pins": {
+    "actions/checkout": {
+      "tag": "v7.0.1",
+      "sha": "3d3c42e5aac5ba805825da76410c181273ba90b1"
+    },
+    "actions/setup-node": {
+      "tag": "v7.2.0",
+      "sha": "8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce"
+    },
+    "actions/setup-python": {
+      "tag": "v7.1.0",
+      "sha": "6d4fd22b20465ccc0f7354476588e8df7c9ca0e0"
+    },
+    "actions/setup-java": {
+      "tag": "v6.3.0",
+      "sha": "d1374f8ac74474200d16ef8ecee22c7ae7a51880"
+    },
+    "actions/setup-dotnet": {
+      "tag": "v6.1.0",
+      "sha": "0f4a354dd5547a28c70b7853dbd95d5b67886e73"
+    },
+    "actions/upload-artifact": {
+      "tag": "v7.0.2",
+      "sha": "cf430e030ddbb5b0abf93d22962f4752f3646cd9"
+    },
+    "actions/download-artifact": {
+      "tag": "v8.0.2",
+      "sha": "9000827ccba6bdab643e8b6fd33ac0654aef8333"
+    },
+    "actions/dependency-review-action": {
+      "tag": "v5.0.1",
+      "sha": "bbc44d14a204704ccc493733616cd1e93a0321ec"
+    },
+    "github/codeql-action": {
+      "tag": "v4.39.5",
+      "sha": "915412ff23e8b7659517e607487dbeae018f2934"
+    },
+    "pnpm/action-setup": {
+      "tag": "v6.1.1",
+      "sha": "73e46992e05b19abd31f2f3c20e0e7370d762115"
+    },
+    "docker/setup-buildx-action": {
+      "tag": "v4.4.1",
+      "sha": "f87e5991a6d7451dcb8d9637bfbc97413f497069"
+    },
+    "docker/login-action": {
+      "tag": "v4.8.0",
+      "sha": "8aa5831fb8d48d8f76594c7ddde61ae58019f550"
+    },
+    "docker/build-push-action": {
+      "tag": "v7.4.0",
+      "sha": "c3c9e263c25d99ce0380d002d59b67737d91b0dc"
+    },
+    "azure/login": {
+      "tag": "v3.1.0",
+      "sha": "a641126d1b8aa4d1fa005f4f92df94a3a4c4c906"
+    },
+    "azure/webapps-deploy": {
+      "tag": "v3.0.8",
+      "sha": "02a81bead70021f5284939794bcec79c271ab383"
+    },
+    "azure/setup-kubectl": {
+      "tag": "v5.2.0",
+      "sha": "bda439f5f36b99b262ebdcd3613869bddb064c8e"
+    },
+    "aquasecurity/trivy-action": {
+      "tag": "v0.36.0",
+      "sha": "ed142fd0673e97e23eac54620cfb913e5ce36c25"
+    }
+  }
+}
