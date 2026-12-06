@@ -9,6 +9,7 @@ those in CICD_AGENT_ALLOWED_HOSTS (comma-separated), which blocks DNS-rebinding 
 from __future__ import annotations
 
 import os
+import threading
 import time
 import uuid
 from collections import OrderedDict
@@ -127,29 +128,34 @@ class SessionStore:
     def __init__(self, max_sessions: int, ttl_seconds: int, clock: Callable[[], float] = time.monotonic):
         self.max_sessions, self.ttl, self._clock = max_sessions, ttl_seconds, clock
         self._items: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
+        # FastAPI runs the sync routes on a thread pool, so concurrent requests share this store.
+        self._lock = threading.Lock()
 
-    def _expire(self) -> None:
+    def _expire(self) -> None:  # caller holds the lock
         now = self._clock()
         for sid in [k for k, (used, _) in self._items.items() if now - used > self.ttl]:
             del self._items[sid]
 
     def add(self, sid: str, data: dict[str, Any]) -> None:
-        self._expire()
-        self._items[sid] = (self._clock(), data)
-        while len(self._items) > self.max_sessions:
-            self._items.popitem(last=False)
+        with self._lock:
+            self._expire()
+            self._items[sid] = (self._clock(), data)
+            while len(self._items) > self.max_sessions:
+                self._items.popitem(last=False)
 
     def get(self, sid: str) -> dict[str, Any] | None:
-        self._expire()
-        item = self._items.get(sid)
-        if item is None:
-            return None
-        self._items[sid] = (self._clock(), item[1])
-        self._items.move_to_end(sid)
-        return item[1]
+        with self._lock:
+            self._expire()
+            item = self._items.get(sid)
+            if item is None:
+                return None
+            self._items[sid] = (self._clock(), item[1])
+            self._items.move_to_end(sid)
+            return item[1]
 
     def __len__(self) -> int:
-        return len(self._items)
+        with self._lock:
+            return len(self._items)
 
 
 def create_app(state_dir: str | os.PathLike[str] | None = None, *,

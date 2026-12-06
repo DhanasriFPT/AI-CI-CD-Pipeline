@@ -157,8 +157,13 @@ async function buildPlan() {
 async function generate() {
   const r = await api("POST", `/api/sessions/${state.session}/generate`, state.requirements || requirements());
   state.result = r; state.run = null;
-  if (!r.pipeline) { notice("Generation blocked: " + r.plan.blocking_issues.join("; "), true); return; }
-  $("btn-download").disabled = false; $("saved-run").innerHTML = "";
+  resetApprovals();
+  if (!r.pipeline) {
+    clearGenerated("Generation was blocked; there is no pipeline to review.");
+    notice("Generation blocked: " + r.plan.blocking_issues.join("; "), true);
+    return;
+  }
+  $("btn-download").disabled = false; $("saved-run").innerHTML = ""; $("narrative").innerHTML = "";
   const v = r.validation;
   const statusHtml = `<p>Validation: <b class="${cls(v.status)}">${esc(v.status)}</b> · File: <code>${esc(r.pipeline.path)}</code>
      ${r.existing_file ? ' · <b class="s-warning">An existing file with this path will NOT be overwritten without approval.</b>' : ""}</p>`;
@@ -223,13 +228,19 @@ function updateApprovalButtons() {
   if (lintRejected) $("btn-pr").title = why; else updatePrLabels();
 }
 
+// Approvals belong to one pipeline: a new or cleared pipeline must be reviewed and approved again.
+function resetApprovals() {
+  for (const id of ["ack-review", "ack-secrets", "ack-overwrite"]) $(id).checked = false;
+}
+
 // Forget a generated pipeline on screen (the server already dropped it), so nothing stale can be saved.
 function clearGenerated(message) {
+  resetApprovals();
   const html = `<p class="s-warning">${esc(message)}</p>`;
   $("preview-status").innerHTML = html; $("approve-status").innerHTML = html;
   $("pipeline-text").textContent = "";
   for (const id of ["explain-body", "secrets-body", "secrets-full", "validation-body", "validation-full",
-                    "security-body", "changes-body", "saved-run"]) $(id).innerHTML = "";
+                    "security-body", "changes-body", "saved-run", "narrative"]) $(id).innerHTML = "";
   $("btn-download").disabled = true; $("btn-compare").disabled = true;
   updateApprovalButtons();
 }
@@ -325,11 +336,16 @@ $("btn-generate").onclick = () => guarded(generate);
 $("btn-regenerate").onclick = () => guarded(generate);
 $("btn-compare").onclick = () => document.querySelector('[data-tab="t-changes"]').click();
 $("btn-download").onclick = () => {
+  if (!state.result?.pipeline) return;
   const blob = new Blob([state.result.pipeline.content], { type: "text/yaml" });
   const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: state.result.pipeline.path.split("/").pop() });
   a.click(); URL.revokeObjectURL(a.href);
 };
-$("btn-cancel").onclick = () => { state.result = null; state.run = null; show("config"); };
+$("btn-cancel").onclick = () => {
+  state.result = null; state.run = null;
+  clearGenerated("Cancelled; generate a pipeline to review it.");
+  show("config");
+};
 $("btn-narrative").onclick = () => guarded(async () => {
   const n = await api("POST", `/api/sessions/${state.session}/narrative`);
   $("narrative").innerHTML = n.available ? `<div class="card"><b>${esc(n.label)}</b><p>${esc(n.text)}</p></div>` : `<p class="muted">${esc(n.reason)}</p>`;

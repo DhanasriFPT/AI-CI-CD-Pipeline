@@ -11,6 +11,7 @@ import difflib
 import json
 import os
 import shutil
+import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -111,6 +112,7 @@ class AgentService:
         self.state_dir = Path(state_dir)
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.audit = AuditLog(self.state_dir)
+        self._lock = threading.Lock()
 
     # ------------------------------------------------------------------ analysis
     def analyze(self, repo_path: str, *, user: str | None = None,
@@ -150,6 +152,7 @@ class AgentService:
                         "written to wherever it points, so it cannot be saved or installed here.",
                 location=pipeline.path))
             report.status = "INVALID"
+        self._flag_if_rejected(report, pipeline.content)  # the generator is deterministic: same inputs, same text
         existing = inv.exists(pipeline.path)
         diff = None
         if existing:
@@ -177,10 +180,52 @@ class AgentService:
         from . import provider_lint
         result = provider_lint.lint(provider_id, content, env=env, **kw)
         provider_lint.apply(report, result)
+        if result.status == "FAILED":
+            self._record_rejection(content, provider_id, result.tool)
+        else:  # a later NOT EXECUTED or PASSED never undoes an earlier rejection of this exact content
+            self._flag_if_rejected(report, content)
         self.audit.record("provider_lint", user=user, repository=repository, provider=provider_id,
                           tool=result.tool, outcome=result.status, detail=result.detail,
                           content_sha256=content_sha256(content), validation_result=report.status)
         return result
+
+    # ------------------------------------------------------------------ provider rejections
+    # Content a provider's own linter rejected is remembered by SHA-256 in the state directory, so the
+    # rejection follows the content: every session, every saved run, the CLI and later generations.
+    def _rejections_file(self) -> Path:
+        return self.state_dir / "provider-rejections.json"
+
+    def _rejections(self) -> dict[str, Any]:
+        try:
+            return json.loads(self._rejections_file().read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+
+    def provider_rejection(self, sha256: str) -> dict[str, Any] | None:
+        """How a provider's linter rejected content with this SHA-256, or None if it never did."""
+        return self._rejections().get(sha256)
+
+    def _record_rejection(self, content: str, provider_id: str, tool: str | None) -> None:
+        with self._lock:
+            data = self._rejections()
+            data.setdefault(content_sha256(content), {
+                "provider": provider_id, "tool": tool,
+                "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+            tmp = self._rejections_file().with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            os.replace(tmp, self._rejections_file())
+
+    def _flag_if_rejected(self, report: ValidationReport, content: str) -> None:
+        rejection = self.provider_rejection(content_sha256(content))
+        if not rejection or any(i.rule == "provider-rejected" for i in report.issues):
+            return
+        from .providers.base import Issue
+        report.issues.append(Issue(
+            severity="error", category="schema", rule="provider-rejected",
+            message=f"{rejection.get('tool') or 'The provider'} rejected this exact pipeline on {rejection['at']}. "
+                    "It stays INVALID: change the inputs and generate again. If you are sure the rejection was "
+                    "wrong, a person can delete its entry from provider-rejections.json in the agent state directory."))
+        report.status = "INVALID"
 
     def record_provider_lint(self, run_id: str, content: str, result, *, user: str | None = None) -> Run:
         """Attach a provider-lint outcome for `content` to the saved candidate `run_id`.
@@ -206,6 +251,8 @@ class AgentService:
             raise ApprovalError("Nothing to save: generation was blocked.")
         if result.validation.status == "INVALID":
             raise ApprovalError("Refusing to save an INVALID pipeline as a candidate. Fix the errors first.")
+        if self.provider_rejection(content_sha256(result.pipeline.content)):
+            raise ApprovalError("The provider's linter rejected this exact pipeline; change the inputs and generate again.")
         run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
         d = self.state_dir / "candidates" / run_id
         target = d / result.pipeline.path
@@ -241,7 +288,7 @@ class AgentService:
         content = self.candidate_content(run_id)
         if content_sha256(content) != run.content_sha256:
             raise ApprovalError("Candidate file changed after validation; regenerate and re-validate.")
-        if run.provider_lint == "FAILED":
+        if run.provider_lint == "FAILED" or self.provider_rejection(run.content_sha256):
             self.audit.record("install_refused", user=approved_by, repository=run.repository, run_id=run_id,
                               reason="provider linter rejected the candidate", approval_decision="refused")
             raise ApprovalError("The provider's linter rejected this candidate after it was saved; "

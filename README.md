@@ -31,7 +31,7 @@ Requires Python 3.11+.
 
 ```bash
 python -m pip install -e ".[test]"          # add ,llm for the optional AI summary
-python -m pytest                            # 548 tests (1 skips where symlinks cannot be created)
+python -m pytest                            # 554 tests (1 skips where symlinks cannot be created)
 ```
 
 Optional: put [`actionlint`](https://github.com/rhysd/actionlint) on `PATH`. The validator uses

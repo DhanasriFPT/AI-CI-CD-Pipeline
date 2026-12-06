@@ -104,6 +104,9 @@ def _gitlab(content: str, env: dict[str, str], client: httpx.Client | None) -> L
                    headers={"PRIVATE-TOKEN": env["GITLAB_TOKEN"], "User-Agent": "cicd-agent"})
     except httpx.HTTPError as e:
         return _not_run(f"request failed ({type(e).__name__})", tool)
+    finally:
+        if client is None:  # created here: close it (the response body is already read)
+            c.close()
     if r.status_code != 200:
         return _not_run(f"GitLab returned HTTP {r.status_code}", tool)
     try:
@@ -135,6 +138,9 @@ def _jenkins(content: str, env: dict[str, str], client: httpx.Client | None) -> 
                    headers={"User-Agent": "cicd-agent"})
     except httpx.HTTPError as e:
         return _not_run(f"request failed ({type(e).__name__})", tool)
+    finally:
+        if client is None:
+            c.close()
     if r.status_code != 200:
         hint = " (authentication or CSRF crumb required?)" if r.status_code in (401, 403) else ""
         return _not_run(f"Jenkins returned HTTP {r.status_code}{hint}", tool)

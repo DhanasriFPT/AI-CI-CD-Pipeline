@@ -878,7 +878,7 @@ class Integrations:
         content = svc.candidate_content(run_id)
         if content_sha256(content) != run.content_sha256:
             raise ApprovalError("Candidate changed after validation.")
-        if run.provider_lint == "FAILED":
+        if run.provider_lint == "FAILED" or svc.provider_rejection(run.content_sha256):
             svc.audit.record("pull_request_refused", user=approved_by, repository=run.repository, run_id=run_id,
                              reason="provider linter rejected the candidate")
             raise ApprovalError("The provider's linter rejected this candidate after it was saved; "
