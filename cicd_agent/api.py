@@ -201,7 +201,8 @@ def create_app(state_dir: str | os.PathLike[str] | None = None, *,
         except ScanError as e:
             raise HTTPException(400, str(e)) from e
         sid = uuid.uuid4().hex
-        data = {"id": sid, "profile": profile, "original": profile, "inv": inv, "result": None, "user": body.user}
+        data = {"id": sid, "profile": profile, "original": profile, "inv": inv, "result": None, "user": body.user,
+                "base_validation": None, "run_id": None}
         sessions.add(sid, data)
         return profile_view(data)
 
@@ -212,6 +213,9 @@ def create_app(state_dir: str | os.PathLike[str] | None = None, *,
             s["profile"] = apply_corrections(s["original"], body.corrections)
         except CorrectionError as e:
             raise HTTPException(400, str(e)) from e
+        # A pipeline generated before the corrections no longer matches the profile: it must be
+        # generated again before it can be saved, linted or proposed.
+        s["result"] = s["base_validation"] = s["run_id"] = None
         svc.audit.record("corrections_applied", user=s["user"], repository=s["profile"].name,
                          corrections=[c.model_dump(mode="json") for c in body.corrections])
         return profile_view(s)
@@ -234,6 +238,9 @@ def create_app(state_dir: str | os.PathLike[str] | None = None, *,
             raise HTTPException(400, str(e)) from e
         s["result"] = result
         s["requirements"] = req
+        # Provider lint always starts from the agent's own report, so repeated lints don't stack issues.
+        s["base_validation"] = result.validation.model_copy(deep=True) if result.validation else None
+        s["run_id"] = None  # the candidate saved from this session, if any
         return result.model_dump(mode="json")
 
     @app.post("/api/sessions/{sid}/provider-lint")
@@ -244,9 +251,15 @@ def create_app(state_dir: str | os.PathLike[str] | None = None, *,
             raise HTTPException(400, "Generate a pipeline first.")
         if not body.confirm_send:
             raise HTTPException(400, "Provider linting sends the pipeline to the provider; set confirm_send to true.")
-        lint = svc.provider_lint(result.validation, result.pipeline.content, result.pipeline.provider,
+        report = s["base_validation"].model_copy(deep=True)
+        lint = svc.provider_lint(report, result.pipeline.content, result.pipeline.provider,
                                  user=s["user"], repository=s["profile"].name)
-        return {"lint": lint.model_dump(mode="json"), "validation": result.validation.model_dump(mode="json")}
+        result.validation = report
+        out = {"lint": lint.model_dump(mode="json"), "validation": report.model_dump(mode="json"), "run": None}
+        if s.get("run_id"):  # already saved: the outcome must follow the candidate, not just this session
+            out["run"] = svc.record_provider_lint(s["run_id"], result.pipeline.content, lint,
+                                                  user=s["user"]).model_dump(mode="json")
+        return out
 
     @app.post("/api/sessions/{sid}/narrative")
     def narrative(sid: str):
@@ -282,6 +295,7 @@ def create_app(state_dir: str | os.PathLike[str] | None = None, *,
             run = svc.save_candidate(s["result"], s["profile"].root, user=body.user, jira_issue=body.jira_issue)
         except ApprovalError as e:
             raise HTTPException(409, str(e)) from e
+        s["run_id"] = run.run_id
         return run.model_dump(mode="json")
 
     @app.get("/api/runs")

@@ -372,6 +372,11 @@
   codes) is undocumented in places, so any unrecognised answer is reported as NOT EXECUTED, never
   as a pass. Jenkins with CSRF protection may reject the API-token request (403); the crumb flow is
   not implemented.
+- **A provider rejection is final for a saved candidate.** Linting in the web UI after a candidate was
+  saved records PASSED or FAILED on that run (only if the content is unchanged). After FAILED, install and
+  pull requests for it are refused and audited, and a later PASSED does not clear it: regenerate instead.
+  NOT EXECUTED records nothing. Applying corrections discards the pipeline generated before them, so it
+  must be generated again before it can be saved.
 - **Static validation only.** Commands are checked to exist in the repository (scripts, files,
   declared tools), not executed. A command that exists can still fail at runtime.
 - **`actionlint` is optional.** Without it, expression typos inside `${{ }}` that the JSON

@@ -100,3 +100,94 @@ def test_pull_request_route_passes_overwrite_approval(client, repo_copy, monkeyp
         body["overwrite_existing_approved"] = True
     assert client.post(f"/api/runs/{run_id}/pull-request", json=body).status_code == 200
     assert seen["overwrite_existing_approved"] is approved
+
+
+# --- provider lint after the candidate was saved -----------------------------------------------------------
+def _scripted_lint(monkeypatch, *statuses):
+    from cicd_agent import provider_lint
+    from cicd_agent.providers.base import Issue
+    queue = list(statuses)
+
+    def fake(provider_id, content, **kw):
+        status = queue.pop(0)
+        issues = [Issue(severity="error", category="schema", rule="provider-lint", message="rejected")] \
+            if status == "FAILED" else []
+        return provider_lint.LintResult(status=status, tool="demo linter", detail=status.lower(), issues=issues)
+
+    monkeypatch.setattr(provider_lint, "lint", fake)
+
+
+def _lint(client, sid):
+    r = client.post(f"/api/sessions/{sid}/provider-lint", json={"confirm_send": True})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _session_with_saved_run(client, repo):
+    sid = client.post("/api/analyze", json={"repo_path": str(repo)}).json()["session_id"]
+    client.post(f"/api/sessions/{sid}/generate", json={"provider": "gitlab-ci"})
+    run_id = client.post(f"/api/sessions/{sid}/save", json={"user": "a"}).json()["run_id"]
+    return sid, run_id
+
+
+def test_failed_lint_after_save_blocks_install(client, repo_copy, monkeypatch, tmp_path):
+    _scripted_lint(monkeypatch, "FAILED", "PASSED")
+    repo = repo_copy("fastapi-service")
+    sid, run_id = _session_with_saved_run(client, repo)
+    out = _lint(client, sid)
+    assert out["validation"]["status"] == "INVALID" and out["run"]["provider_lint"] == "FAILED"
+    r = client.post(f"/api/runs/{run_id}/install", json={"approved_by": "a", "approve": True})
+    assert r.status_code == 409 and "linter rejected" in r.json()["detail"]
+    assert not (repo / ".gitlab-ci.yml").exists()
+    assert _events(tmp_path / "state", "install_refused")[-1]["reason"] == "provider linter rejected the candidate"
+    # (The pull-request refusal is covered by test_failed_lint_blocks_pull_request_in_the_integration.)
+    # A later PASSED lint of the same content does not undo the provider's rejection.
+    assert _lint(client, sid)["run"]["provider_lint"] == "FAILED"
+
+
+def test_failed_lint_blocks_pull_request_in_the_integration(tmp_path, repo_copy):
+    from cicd_agent.integrations import Integrations
+    from cicd_agent.provider_lint import LintResult
+    svc = AgentService(tmp_path / "state")
+    profile, inv = svc.analyze(str(repo_copy("fastapi-service")))
+    res = svc.generate(profile, inv, Requirements(provider="github-actions"))
+    run = svc.save_candidate(res, profile.root)
+    svc.record_provider_lint(run.run_id, res.pipeline.content, LintResult(status="FAILED", tool="t", detail="x"))
+
+    class GitHubStub:
+        name = "github"
+
+    integ = Integrations(source_control=GitHubStub())
+    with pytest.raises(ApprovalError, match="linter rejected"):
+        integ.create_pull_request(svc, run.run_id, approved_by="a", approve=True, owner="o", repo="r")
+    assert _events(svc.state_dir, "pull_request_refused")[-1]["reason"] == "provider linter rejected the candidate"
+
+
+def test_passed_or_not_executed_lint_after_save_still_allows_install(client, repo_copy, monkeypatch):
+    _scripted_lint(monkeypatch, "NOT EXECUTED", "PASSED")
+    sid, run_id = _session_with_saved_run(client, repo_copy("fastapi-service"))
+    assert _lint(client, sid)["run"]["provider_lint"] is None
+    assert _lint(client, sid)["run"]["provider_lint"] == "PASSED"
+    assert client.post(f"/api/runs/{run_id}/install", json={"approved_by": "a", "approve": True}).status_code == 200
+
+
+def test_repeated_lint_does_not_stack_issues(client, repo_copy, monkeypatch):
+    _scripted_lint(monkeypatch, "FAILED", "FAILED")
+    sid = client.post("/api/analyze", json={"repo_path": str(repo_copy("fastapi-service"))}).json()["session_id"]
+    client.post(f"/api/sessions/{sid}/generate", json={"provider": "gitlab-ci"})
+    first, second = _lint(client, sid)["validation"]["issues"], _lint(client, sid)["validation"]["issues"]
+    assert first == second and sum(i["rule"] == "provider-lint" for i in second) == 1
+
+
+# --- corrections drop the previously generated pipeline -----------------------------------------------------
+def test_corrections_require_generating_again(client, repo_copy):
+    sid = client.post("/api/analyze", json={"repo_path": str(repo_copy("react-vite"))}).json()["session_id"]
+    before = client.post(f"/api/sessions/{sid}/generate", json={}).json()["pipeline"]["content"]
+    client.post(f"/api/sessions/{sid}/corrections", json={"corrections": [
+        {"component": "web", "field": "runtime_version", "value": "22"}]})
+    r = client.post(f"/api/sessions/{sid}/save", json={"user": "a"})
+    assert r.status_code == 400 and "Generate a pipeline first" in r.json()["detail"]
+    assert client.post(f"/api/sessions/{sid}/provider-lint", json={"confirm_send": True}).status_code == 400
+    after = client.post(f"/api/sessions/{sid}/generate", json={}).json()["pipeline"]["content"]
+    assert after != before and "22" in after
+    assert client.post(f"/api/sessions/{sid}/save", json={"user": "a"}).status_code == 200

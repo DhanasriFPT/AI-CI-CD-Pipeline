@@ -45,6 +45,9 @@ class Run(BaseModel):
     content_sha256: str
     validation_status: str
     status: str = "candidate"  # candidate | installed | rejected
+    # Outcome of the provider's own linter on this exact content after it was saved (PASSED | FAILED);
+    # None if it was not linted after saving. FAILED is final: install and pull requests are refused.
+    provider_lint: str | None = None
     approved_by: str | None = None
     jira_issue: str | None = None
     history: list[dict[str, Any]] = Field(default_factory=list)
@@ -179,6 +182,23 @@ class AgentService:
                           content_sha256=content_sha256(content), validation_result=report.status)
         return result
 
+    def record_provider_lint(self, run_id: str, content: str, result, *, user: str | None = None) -> Run:
+        """Attach a provider-lint outcome for `content` to the saved candidate `run_id`.
+
+        Only PASSED and FAILED are recorded, and only when `content` is exactly the saved candidate.
+        A FAILED outcome is never replaced: the provider rejected this content, so it must be regenerated.
+        """
+        run = self.get_run(run_id)
+        if run.status != "candidate" or content_sha256(content) != run.content_sha256:
+            return run
+        if result.status not in ("PASSED", "FAILED") or run.provider_lint == "FAILED":
+            return run
+        run.provider_lint = result.status
+        run.history.append({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                            "event": "provider_lint", "user": user, "outcome": result.status, "tool": result.tool})
+        self._write_run(run)
+        return run
+
     # ------------------------------------------------------------------ candidates
     def save_candidate(self, result: GenerationResult, repo_path: str, *, user: str | None = None,
                        jira_issue: str | None = None) -> Run:
@@ -221,6 +241,11 @@ class AgentService:
         content = self.candidate_content(run_id)
         if content_sha256(content) != run.content_sha256:
             raise ApprovalError("Candidate file changed after validation; regenerate and re-validate.")
+        if run.provider_lint == "FAILED":
+            self.audit.record("install_refused", user=approved_by, repository=run.repository, run_id=run_id,
+                              reason="provider linter rejected the candidate", approval_decision="refused")
+            raise ApprovalError("The provider's linter rejected this candidate after it was saved; "
+                                "fix the errors and generate again.")
         try:
             inventory = scan(run.repo_path)
         except ScanError as e:

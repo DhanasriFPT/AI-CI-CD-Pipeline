@@ -198,6 +198,7 @@ async function providerLint() {
     "server or the CircleCI CLI). Content with a suspected hard-coded secret is never sent. Continue?")) return;
   const out = await api("POST", `/api/sessions/${state.session}/provider-lint`, { confirm_send: true });
   r.validation = out.validation;
+  if (out.run) state.run = out.run;  // already saved: a FAILED lint now blocks install and pull requests
   renderValidation(r.validation);
   for (const id of ["preview-status", "approve-status"]) {
     const b = $(id).querySelector("b");
@@ -212,7 +213,7 @@ function updateApprovalButtons() {
   const r = state.result;
   const ok = r && r.pipeline && r.validation.status !== "INVALID";
   $("btn-save").disabled = !(ok && $("ack-review").checked && $("ack-secrets").checked && !state.run);
-  const canAct = state.run && state.run.status === "candidate";
+  const canAct = state.run && state.run.status === "candidate" && state.run.provider_lint !== "FAILED";
   $("btn-install").disabled = !(canAct && (!r.existing_file || $("ack-overwrite").checked));
   $("btn-pr").disabled = !(canAct && scmConfigured(state.run.provider));
 }
@@ -291,7 +292,9 @@ $("btn-add-corr").onclick = () => {
 };
 $("btn-apply-corr").onclick = () => guarded(async () => {
   renderProfile(await api("POST", `/api/sessions/${state.session}/corrections`, { corrections: state.corrections }));
-  notice("Corrections applied.");
+  const hadPipeline = !!state.result;
+  state.result = null; state.run = null;  // the server dropped the old pipeline; generate again
+  notice(hadPipeline ? "Corrections applied. Generate the pipeline again to use them." : "Corrections applied.");
 });
 $("btn-add-env").onclick = () => {
   const name = $("env-name").value.trim();
