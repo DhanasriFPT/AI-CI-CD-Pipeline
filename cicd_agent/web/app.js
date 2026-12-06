@@ -158,6 +158,7 @@ async function generate() {
   const r = await api("POST", `/api/sessions/${state.session}/generate`, state.requirements || requirements());
   state.result = r; state.run = null;
   if (!r.pipeline) { notice("Generation blocked: " + r.plan.blocking_issues.join("; "), true); return; }
+  $("btn-download").disabled = false; $("saved-run").innerHTML = "";
   const v = r.validation;
   const statusHtml = `<p>Validation: <b class="${cls(v.status)}">${esc(v.status)}</b> · File: <code>${esc(r.pipeline.path)}</code>
      ${r.existing_file ? ' · <b class="s-warning">An existing file with this path will NOT be overwritten without approval.</b>' : ""}</p>`;
@@ -213,9 +214,24 @@ function updateApprovalButtons() {
   const r = state.result;
   const ok = r && r.pipeline && r.validation.status !== "INVALID";
   $("btn-save").disabled = !(ok && $("ack-review").checked && $("ack-secrets").checked && !state.run);
-  const canAct = state.run && state.run.status === "candidate" && state.run.provider_lint !== "FAILED";
+  const lintRejected = state.run?.provider_lint === "FAILED";
+  const canAct = state.run && state.run.status === "candidate" && !lintRejected;
   $("btn-install").disabled = !(canAct && (!r.existing_file || $("ack-overwrite").checked));
   $("btn-pr").disabled = !(canAct && scmConfigured(state.run.provider));
+  const why = lintRejected ? "The provider's linter rejected this candidate; fix the errors and generate again." : "";
+  $("btn-install").title = why;
+  if (lintRejected) $("btn-pr").title = why; else updatePrLabels();
+}
+
+// Forget a generated pipeline on screen (the server already dropped it), so nothing stale can be saved.
+function clearGenerated(message) {
+  const html = `<p class="s-warning">${esc(message)}</p>`;
+  $("preview-status").innerHTML = html; $("approve-status").innerHTML = html;
+  $("pipeline-text").textContent = "";
+  for (const id of ["explain-body", "secrets-body", "secrets-full", "validation-body", "validation-full",
+                    "security-body", "changes-body", "saved-run"]) $(id).innerHTML = "";
+  $("btn-download").disabled = true; $("btn-compare").disabled = true;
+  updateApprovalButtons();
 }
 
 async function save() {
@@ -294,6 +310,7 @@ $("btn-apply-corr").onclick = () => guarded(async () => {
   renderProfile(await api("POST", `/api/sessions/${state.session}/corrections`, { corrections: state.corrections }));
   const hadPipeline = !!state.result;
   state.result = null; state.run = null;  // the server dropped the old pipeline; generate again
+  if (hadPipeline) clearGenerated("Corrections were applied after this pipeline was generated. Generate it again.");
   notice(hadPipeline ? "Corrections applied. Generate the pipeline again to use them." : "Corrections applied.");
 });
 $("btn-add-env").onclick = () => {
