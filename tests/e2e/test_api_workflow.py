@@ -19,6 +19,7 @@ def client(tmp_path, monkeypatch):
                 "AZURE_DEVOPS_SERVER_URL", "AZURE_DEVOPS_SERVER_TOKEN"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.delenv("CICD_AGENT_ALLOWED_HOSTS", raising=False)
+    monkeypatch.delenv("CICD_AGENT_API_TOKEN", raising=False)
     return TestClient(create_app(tmp_path / "state"), base_url="http://127.0.0.1:8765")
 
 

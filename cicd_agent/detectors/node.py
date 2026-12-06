@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 
+from .. import pkgjson
 from ..model import CommandKind, Component, Status
 from ..scanner import RepoInventory, join
 from .base import cmd, component_name, ev, finding
@@ -74,11 +75,10 @@ def detect(inv: RepoInventory) -> list[Component]:
     for pkg_file in pkg_files:
         base = pkg_file.rsplit("/", 1)[0] if "/" in pkg_file else "."
         text = inv.read_text(pkg_file) or ""
-        try:
-            pkg = json.loads(text)
-        except json.JSONDecodeError:
+        pkg = pkgjson.parse(text)  # only well-typed fields; None unless a JSON object
+        if pkg is None:
             comp = Component(name=component_name(base, "root"), path=base, ecosystem="node")
-            comp.warnings.append(f"{pkg_file} is not valid JSON; component skipped for generation.")
+            comp.warnings.append(f"{pkg_file} is not a valid JSON object; component skipped for generation.")
             components.append(comp)
             continue
 
@@ -210,8 +210,9 @@ def detect(inv: RepoInventory) -> list[Component]:
     if roots and len(components) > 1:
         root_text = inv.read_text("package.json") or "{}"
         try:
-            if json.loads(root_text).get("workspaces"):
-                roots[0].role = "workspace-root"
-        except json.JSONDecodeError:
-            pass
+            raw = json.loads(root_text)
+        except ValueError:
+            raw = None
+        if isinstance(raw, dict) and raw.get("workspaces"):
+            roots[0].role = "workspace-root"
     return components

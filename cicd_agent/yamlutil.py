@@ -23,14 +23,18 @@ StrictLoader.add_implicit_resolver("tag:yaml.org,2002:bool", re.compile(r"^(?:tr
 
 
 def _construct_mapping(loader: StrictLoader, node: yaml.MappingNode, deep: bool = False):
-    loader.flatten_mapping(node)
+    # Look for duplicates among the keys written in this mapping, before merge keys (`<<: *base`) are
+    # expanded: a key that overrides a merged one is valid YAML, not a duplicate.
     seen: dict = {}
     for key_node, _ in node.value:
+        if key_node.tag == "tag:yaml.org,2002:merge":
+            continue
         key = loader.construct_object(key_node, deep=deep)
         if key in seen:
             raise DuplicateKeyError(f"Duplicate key '{key}' at line {key_node.start_mark.line + 1} "
                                     f"(first defined at line {seen[key] + 1})")
         seen[key] = key_node.start_mark.line
+    loader.flatten_mapping(node)
     return loader.construct_mapping(node, deep=deep)
 
 

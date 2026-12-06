@@ -60,6 +60,16 @@ def _is_project(inv: RepoInventory, base: str) -> bool:
     return any(inv.exists(join(base, n)) for n in ("pyproject.toml", "requirements.txt", "setup.py", "Pipfile"))
 
 
+def _table(value) -> dict:
+    """A TOML table from the repository, or {} if the value has another type (e.g. `project = "x"`)."""
+    return value if isinstance(value, dict) else {}
+
+
+def _strings(value) -> list[str]:
+    """The strings in a TOML array from the repository; anything else is ignored."""
+    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+
+
 def _detect_one(inv: RepoInventory, base: str) -> Component | None:
     pyproject_f = join(base, "pyproject.toml")
     req_f = join(base, "requirements.txt")
@@ -71,9 +81,10 @@ def _detect_one(inv: RepoInventory, base: str) -> Component | None:
             pyproject = tomllib.loads(pyproject_text)
         except tomllib.TOMLDecodeError:
             pyproject = {}
-    project = pyproject.get("project") or {}
-    poetry = ((pyproject.get("tool") or {}).get("poetry")) or {}
-    name = component_name(base, project.get("name") or poetry.get("name") or "root")
+    project = _table(pyproject.get("project"))
+    poetry = _table(_table(pyproject.get("tool")).get("poetry"))
+    declared_name = project.get("name") or poetry.get("name")
+    name = component_name(base, declared_name if isinstance(declared_name, str) and declared_name else "root")
     comp = Component(name=name, path=base, ecosystem="python", runtime="python", language="Python")
 
     # Dependencies with evidence ------------------------------------------------
@@ -86,20 +97,19 @@ def _detect_one(inv: RepoInventory, base: str) -> Component | None:
     for drf in dev_req_files:
         for n, (_, s) in _req_names(inv.read_text(drf) or "").items():
             deps.setdefault(n, (drf, s))
-    for spec in project.get("dependencies") or []:
+    for spec in _strings(project.get("dependencies")):
         deps.setdefault(_dep_name(spec), (pyproject_f, spec))
-    for group in (project.get("optional-dependencies") or {}).values():
-        for spec in group:
+    for group in _table(project.get("optional-dependencies")).values():
+        for spec in _strings(group):
             deps.setdefault(_dep_name(spec), (pyproject_f, spec))
-    for group in (pyproject.get("dependency-groups") or {}).values():
-        for spec in group:
-            if isinstance(spec, str):
-                deps.setdefault(_dep_name(spec), (pyproject_f, spec))
-    for section in (poetry.get("dependencies") or {}, (poetry.get("dev-dependencies") or {})):
+    for group in _table(pyproject.get("dependency-groups")).values():
+        for spec in _strings(group):
+            deps.setdefault(_dep_name(spec), (pyproject_f, spec))
+    for section in (_table(poetry.get("dependencies")), _table(poetry.get("dev-dependencies"))):
         for n in section:
             deps.setdefault(n.lower(), (pyproject_f, n))
-    for g in (poetry.get("group") or {}).values():
-        for n in (g.get("dependencies") or {}):
+    for g in _table(poetry.get("group")).values():
+        for n in _table(_table(g).get("dependencies")):
             deps.setdefault(n.lower(), (pyproject_f, n))
 
     def dep_ev(n: str, detail: str):
@@ -137,7 +147,7 @@ def _detect_one(inv: RepoInventory, base: str) -> Component | None:
                                  "builds may not be reproducible.")
     elif project:
         comp.package_manager = "pip"
-        extras = [e for e in ("dev", "test", "tests") if e in (project.get("optional-dependencies") or {})]
+        extras = [e for e in ("dev", "test", "tests") if e in _table(project.get("optional-dependencies"))]
         target = f'.[{",".join(extras)}]' if extras else "."
         comp.commands[CommandKind.INSTALL] = cmd(CommandKind.INSTALL, f'python -m pip install "{target}"', base,
                                                  Status.INFERRED, 0.7, ev(pyproject_f, detail="[project] table"))
@@ -173,8 +183,9 @@ def _detect_one(inv: RepoInventory, base: str) -> Component | None:
             comp.findings.append(finding("Runtime", f"Python {m.group(1)}", Status.CONFIRMED, 0.95,
                                          ev(f, detail=".python-version"), component=name))
     if not comp.runtime_version:
-        rp = project.get("requires-python") or (poetry.get("dependencies") or {}).get("python")
-        m = re.search(r"(\d+\.\d+)", rp or "")
+        rp = project.get("requires-python") or _table(poetry.get("dependencies")).get("python")
+        rp = rp if isinstance(rp, str) else ""
+        m = re.search(r"(\d+\.\d+)", rp)
         if m:
             comp.runtime_version, comp.runtime_version_status = m.group(1), Status.INFERRED
             comp.findings.append(finding("Runtime", f"Python {m.group(1)}", Status.INFERRED, 0.7,
@@ -186,7 +197,7 @@ def _detect_one(inv: RepoInventory, base: str) -> Component | None:
                                         detail="no .python-version / requires-python"), component=name))
 
     run_prefix = "poetry run " if comp.package_manager == "poetry" else ""
-    tool = pyproject.get("tool") or {}
+    tool = _table(pyproject.get("tool"))
 
     # Tests -----------------------------------------------------------------------
     test_files = [f for f in inv.in_dir(base)

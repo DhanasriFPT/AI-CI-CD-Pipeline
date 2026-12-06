@@ -171,6 +171,6 @@ def scan(root: str | os.PathLike[str], max_files: int = 50_000) -> RepoInventory
                 continue
             rel = fn if rel_dir == "." else f"{rel_dir}/{fn}"
             inv.files.append(rel)
-            if len(inv.files) >= max_files:
+            if len(inv.files) > max_files:
                 raise ScanError(f"Repository exceeds {max_files} files; narrow the scan root.")
     return inv

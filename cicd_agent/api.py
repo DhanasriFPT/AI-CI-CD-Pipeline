@@ -4,10 +4,13 @@ Run: cicd-agent serve  (binds 127.0.0.1 by default)
 Repository paths are restricted to CICD_AGENT_ALLOWED_ROOTS (os.pathsep-separated;
 defaults to the current working directory). Requests are answered only for loopback host names and
 those in CICD_AGENT_ALLOWED_HOSTS (comma-separated), which blocks DNS-rebinding pages.
+The Host check does not authenticate anyone: when CICD_AGENT_API_TOKEN is set, every /api/ request must
+also carry `Authorization: Bearer <token>`. `serve` refuses non-loopback interfaces without a token.
 """
 
 from __future__ import annotations
 
+import hmac
 import os
 import threading
 import time
@@ -110,6 +113,20 @@ def allowed_hosts(extra: list[str] | None = None) -> set[str]:
     return LOOPBACK_HOSTS | {_host_name(h) for h in names if h.strip()}
 
 
+MIN_API_TOKEN_LENGTH = 32
+
+
+def api_token_from_env() -> str | None:
+    """CICD_AGENT_API_TOKEN, or None if unset. A short token is refused rather than silently weak."""
+    token = os.environ.get("CICD_AGENT_API_TOKEN", "")
+    if not token:
+        return None
+    if len(token) < MIN_API_TOKEN_LENGTH or token != token.strip():
+        raise ValueError(f"CICD_AGENT_API_TOKEN must be at least {MIN_API_TOKEN_LENGTH} characters with no "
+                         "surrounding spaces (for example: python -c \"import secrets; print(secrets.token_urlsafe(32))\").")
+    return token
+
+
 def _env_int(name: str, default: int, minimum: int = 1) -> int:
     raw = os.environ.get(name, "").strip()
     if not raw:
@@ -168,6 +185,7 @@ def create_app(state_dir: str | os.PathLike[str] | None = None, *,
     # preflight; such bodies must never be parsed as JSON. Explicit so a default change cannot undo it.
     app = FastAPI(title="CI/CD Pipeline Generator Agent", version="0.1.0", strict_content_type=True)
     hosts = allowed_hosts(extra_hosts)
+    expected_auth = f"Bearer {token}".encode() if (token := api_token_from_env()) else None
 
     @app.middleware("http")
     async def only_known_hosts(request: Request, call_next):
@@ -175,7 +193,23 @@ def create_app(state_dir: str | os.PathLike[str] | None = None, *,
         # browser; its requests still carry its own Host header, so they are refused here.
         if _host_name(request.headers.get("host", "")) not in hosts:
             return JSONResponse({"detail": "Host not allowed; add it to CICD_AGENT_ALLOWED_HOSTS."}, 400)
+        # Any client can send any Host header, so the check above authenticates nobody. With a token
+        # configured, the API (not the static UI, which holds no data) requires it.
+        if expected_auth and request.url.path.startswith("/api/"):
+            sent = request.headers.get("authorization", "").encode()
+            if not hmac.compare_digest(sent, expected_auth):
+                return JSONResponse({"detail": "API token required: send Authorization: Bearer <token> "
+                                               "(the server's CICD_AGENT_API_TOKEN)."}, 401,
+                                    headers={"WWW-Authenticate": "Bearer"})
         return await call_next(request)
+
+    def known_run(run_id: str) -> None:
+        """404 for an unknown run. Checked up front so a KeyError raised later (a bug, or a host's
+        unexpected response) is never reported as "Unknown run"."""
+        try:
+            svc.get_run(run_id)
+        except KeyError as e:
+            raise HTTPException(404, "Unknown run") from e
 
     def session(sid: str) -> dict[str, Any]:
         s = sessions.get(sid)
@@ -310,40 +344,35 @@ def create_app(state_dir: str | os.PathLike[str] | None = None, *,
 
     @app.get("/api/runs/{run_id}/download", response_class=PlainTextResponse)
     def download(run_id: str):
-        try:
-            return svc.candidate_content(run_id)
-        except KeyError as e:
-            raise HTTPException(404, "Unknown run") from e
+        known_run(run_id)
+        return svc.candidate_content(run_id)
 
     @app.post("/api/runs/{run_id}/install")
     def install(run_id: str, body: InstallIn):
+        known_run(run_id)
         try:
             return svc.install(run_id, approved_by=body.approved_by, approve=body.approve,
                                overwrite_existing_approved=body.overwrite_existing_approved).model_dump(mode="json")
-        except KeyError as e:
-            raise HTTPException(404, "Unknown run") from e
         except ApprovalError as e:
             raise HTTPException(409, str(e)) from e
 
     @app.post("/api/runs/{run_id}/reject")
     def reject(run_id: str, body: RejectIn):
+        known_run(run_id)
         try:
             return svc.reject(run_id, user=body.user, reason=body.reason).model_dump(mode="json")
-        except KeyError as e:
-            raise HTTPException(404, "Unknown run") from e
         except ApprovalError as e:
             raise HTTPException(409, str(e)) from e
 
     @app.post("/api/runs/{run_id}/pull-request")
     def pull_request(run_id: str, body: PullRequestIn):
+        known_run(run_id)
         try:
             return integrations.create_pull_request(svc, run_id, approved_by=body.approved_by, approve=body.approve,
                                                     owner=body.owner, repo=body.repo,
                                                     base_branch=body.base_branch, jira_issue=body.jira_issue,
                                                     overwrite_existing_approved=body.overwrite_existing_approved,
                                                     scm=body.scm)
-        except KeyError as e:
-            raise HTTPException(404, "Unknown run") from e
         except ApprovalError as e:
             raise HTTPException(409, str(e)) from e
         except IntegrationError as e:

@@ -122,7 +122,9 @@ def test_secret_interpolated_by_groovy(mono):
 
 
 def test_secret_printed(mono):
-    r = mutated(mono, "printf '%s' \"$REGISTRY_PASSWORD\" |", "echo \"$REGISTRY_PASSWORD\"\nprintf '%s' \"$REGISTRY_PASSWORD\" |")
+    # Inside the generated ''' script every ' is escaped as \'.
+    r = mutated(mono, "printf \\'%s\\' \"$REGISTRY_PASSWORD\" |",
+                "echo \"$REGISTRY_PASSWORD\"\nprintf \\'%s\\' \"$REGISTRY_PASSWORD\" |")
     assert "secret-printed" in errors(r)
 
 

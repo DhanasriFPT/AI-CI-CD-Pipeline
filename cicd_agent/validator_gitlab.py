@@ -47,7 +47,8 @@ def _needs(job: dict) -> list[str] | None:
     if "needs" not in job:
         return None
     out = []
-    for n in job.get("needs") or []:
+    needs = job.get("needs")
+    for n in needs if isinstance(needs, list) else []:  # another type is a schema error, reported there
         if isinstance(n, str):
             out.append(n)
         elif isinstance(n, dict) and isinstance(n.get("job"), str):
@@ -244,7 +245,8 @@ def security(doc: dict, plan: PipelinePlan | None, branch: str) -> list[Issue]:
 def workflow(doc: dict, plan: PipelinePlan | None, branch: str) -> list[Issue]:
     issues: list[Issue] = []
     jobs = jobs_of(doc)
-    stages = list(doc.get("stages") or DEFAULT_STAGES)
+    declared = doc.get("stages")
+    stages = list(declared) if isinstance(declared, list) and declared else list(DEFAULT_STAGES)
     if ".pre" not in stages:
         stages = [".pre"] + stages + [".post"]
     for jid, job in jobs.items():

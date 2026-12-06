@@ -78,6 +78,19 @@
   `CICD_AGENT_ALLOWED_HOSTS` (400 otherwise, before any route runs). Without this, a web page whose
   DNS name is re-pointed to 127.0.0.1 (DNS rebinding) would be same-origin with the agent and could
   read the audit log and candidates, or create pull requests with the server's tokens.
+- The `Host` check stops browsers, not people: any other client can send `Host: localhost`. So the API
+  has no authentication on loopback (the default), and `serve` refuses any other interface unless
+  `CICD_AGENT_API_TOKEN` (32+ characters) is set. With a token, every `/api/` request needs
+  `Authorization: Bearer <token>` (compared in constant time; 401 otherwise); the static UI holds no
+  data and stays open, and asks for the token, which it keeps in the tab's session storage only. Plain
+  HTTP sends the token unencrypted: beyond loopback, serve behind HTTPS. Found by the branch review:
+  previously `--host 0.0.0.0` exposed install and pull requests to the network with only a warning.
+- Install, reject and recording a lint result on a run are serialised, so two requests for one run (a
+  double-click) cannot both install it; an existing backup of the original file is never overwritten.
+- Each pull-request attempt uses a new branch (`cicd-agent/<run>-<random>`), so a retry after a partly
+  failed attempt is not blocked by the earlier branch. Failed attempts are audited with their branch
+  name (`pull_request_failed`); a host response of an unexpected shape is reported as a 502 that says the
+  pull request may already exist, never as "Unknown run".
 - Analysis sessions (repository profile and file list) are held in memory, capped
   (`CICD_AGENT_MAX_SESSIONS`, default 50, least recently used dropped) and expired when idle
   (`CICD_AGENT_SESSION_TTL_SECONDS`, default 7200), so repeated analyses cannot grow memory without bound.

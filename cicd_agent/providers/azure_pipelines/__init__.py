@@ -31,7 +31,7 @@ from typing import Any
 import jsonschema
 import yaml
 
-from ... import __version__
+from ... import __version__, pkgjson
 from ...model import RepoProfile
 from ...plan import PipelinePlan, Stage, Tier
 from ...planner import env_var_name
@@ -251,13 +251,7 @@ class AzurePipelinesProvider(PipelineProvider):
 
     def _declares_package_manager(self, comp_path: str) -> bool:
         root = Path(self._profile.root)
-        for p in (root / comp_path / "package.json", root / "package.json"):
-            try:
-                if json.loads(p.read_text(encoding="utf-8")).get("packageManager"):
-                    return True
-            except (OSError, ValueError):
-                continue
-        return False
+        return pkgjson.declares_package_manager(root / comp_path / "package.json", root / "package.json")
 
     def _cache(self, st: Stage) -> tuple[dict[str, str], dict[str, Any] | None]:
         pm, lock = st.extra.get("package_manager"), st.extra.get("lockfile")

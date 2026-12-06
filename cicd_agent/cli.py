@@ -174,10 +174,20 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "serve":
             import uvicorn
             from .api import create_app
+            from .api import api_token_from_env
             extra = []
+            token = api_token_from_env()  # ValueError (exit 2) if set but too short
             if args.host not in ("127.0.0.1", "localhost", "::1"):
-                print("WARNING: serving on a non-loopback interface exposes repository analysis to the network. "
-                      "Requests are answered only for host names in CICD_AGENT_ALLOWED_HOSTS"
+                if not token:
+                    print("error: refusing to serve on a non-loopback interface without authentication. The API "
+                          "can install pipelines and open pull requests with the server's tokens, and the Host "
+                          "check (CICD_AGENT_ALLOWED_HOSTS) authenticates nobody: any client can send any Host "
+                          "header. Set CICD_AGENT_API_TOKEN (32+ characters) or serve on 127.0.0.1.",
+                          file=sys.stderr)
+                    return 2
+                print("WARNING: serving on a non-loopback interface. Every API request must carry the API token "
+                      "(CICD_AGENT_API_TOKEN). Plain HTTP sends it unencrypted: put the server behind HTTPS. "
+                      "Host names allowed: loopback, CICD_AGENT_ALLOWED_HOSTS"
                       + ("" if args.host in ("0.0.0.0", "::") else f" and {args.host}") + ".", file=sys.stderr)
                 if args.host not in ("0.0.0.0", "::"):
                     extra.append(args.host)

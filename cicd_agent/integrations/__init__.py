@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import re
+import uuid
 from abc import ABC, abstractmethod
 from pathlib import Path
 from dataclasses import dataclass, field
@@ -911,10 +912,26 @@ class Integrations:
                 f"- Approved for this {kind} by: {approved_by}\n- Candidate run: {run_id}\n\n"
                 "No deployment was executed. Configure required secrets/variables and environment protection "
                 "rules before merging.")
-        pr = scm.create_pull_request(
-            owner=owner, repo=repo, base_branch=base_branch, head_branch=f"cicd-agent/{run_id}",
-            path=run.output_path, content=content, title=title, body=body,
-            overwrite_existing_approved=overwrite_existing_approved)
+        # A new branch for every attempt: if an earlier attempt created its branch and then failed, a retry
+        # must not stop on "branch already exists". Failed attempts are audited with their branch name.
+        head_branch = f"cicd-agent/{run_id}-{uuid.uuid4().hex[:6]}"
+        try:
+            pr = scm.create_pull_request(
+                owner=owner, repo=repo, base_branch=base_branch, head_branch=head_branch,
+                path=run.output_path, content=content, title=title, body=body,
+                overwrite_existing_approved=overwrite_existing_approved)
+            if not isinstance(pr, dict) or not pr.get("url"):
+                raise KeyError("url")
+        except (KeyError, TypeError, ValueError) as e:  # the host answered with an unexpected shape
+            svc.audit.record("pull_request_failed", user=approved_by, repository=run.repository, run_id=run_id,
+                             scm=scm.name, head_branch=head_branch, error=f"unexpected response ({type(e).__name__})")
+            raise IntegrationError(
+                f"{scm.name} returned an unexpected response ({type(e).__name__}). The branch {head_branch} "
+                f"and the {kind} may have been created: check {owner}/{repo} on the host before retrying.") from e
+        except IntegrationError as e:
+            svc.audit.record("pull_request_failed", user=approved_by, repository=run.repository, run_id=run_id,
+                             scm=scm.name, head_branch=head_branch, error=str(e))
+            raise
         svc.audit.record("pull_request_created", user=approved_by, repository=run.repository, run_id=run_id,
                          approval_decision="approved", pull_request=pr["url"], draft=True, kind=kind,
                          scm=scm.name, validation_result=report.status, remote_validation=remote_status)

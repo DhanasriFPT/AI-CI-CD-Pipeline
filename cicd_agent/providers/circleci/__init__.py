@@ -37,7 +37,7 @@ import jsonschema
 import yaml
 from jsonschema.exceptions import best_match
 
-from ... import __version__
+from ... import __version__, pkgjson
 from ...model import RepoProfile
 from ...plan import PipelinePlan, Stage
 from ...planner import env_var_name, slug
@@ -225,13 +225,7 @@ class CircleCIProvider(PipelineProvider):
 
     def _declares_package_manager(self, comp_path: str) -> bool:
         root = Path(self._profile.root)
-        for p in (root / comp_path / "package.json", root / "package.json"):
-            try:
-                if json.loads(p.read_text(encoding="utf-8")).get("packageManager"):
-                    return True
-            except (OSError, ValueError):
-                continue
-        return False
+        return pkgjson.declares_package_manager(root / comp_path / "package.json", root / "package.json")
 
     @staticmethod
     def _cache_key(st: Stage) -> str | None:

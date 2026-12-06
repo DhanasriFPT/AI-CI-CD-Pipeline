@@ -51,9 +51,13 @@ def detect(inv: RepoInventory, profile: RepoProfile) -> None:
         text = inv.read_text(cf) or ""
         docs = _load_yaml_docs(text) or []
         for doc in docs:
-            services = (doc or {}).get("services") if isinstance(doc, dict) else None
-            for svc_name, svc in (services or {}).items():
-                image = str((svc or {}).get("image", ""))
+            services = doc.get("services") if isinstance(doc, dict) else None
+            if not isinstance(services, dict):  # compose files from the repository can have any shape
+                continue
+            for svc_name, svc in services.items():
+                if not isinstance(svc, dict):
+                    continue
+                image = str(svc.get("image") or "")
                 for key, label in DB_IMAGES.items():
                     if image.split(":")[0].endswith(key) or image.startswith(key):
                         if label not in seen_db:
@@ -144,7 +148,8 @@ def detect(inv: RepoInventory, profile: RepoProfile) -> None:
                     if provider == "GitHub Actions":
                         on = d.get("on", d.get(True))
                         summary["triggers"] = list(on.keys()) if isinstance(on, dict) else on
-                        summary["jobs"] = list((d.get("jobs") or {}).keys())
+                        jobs = d.get("jobs")
+                        summary["jobs"] = [str(k) for k in jobs] if isinstance(jobs, dict) else []
                 elif docs is None:
                     summary["parse_error"] = True
             profile.existing_pipelines.append(ExistingPipeline(provider=provider, path=f, summary=summary))

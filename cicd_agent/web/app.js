@@ -8,9 +8,18 @@ const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const cls = (s) => "s-" + String(s || "").replace(/\s+/g, "-");
 
+// API token, only when the server sets CICD_AGENT_API_TOKEN. Kept for this browser tab only.
+const TOKEN_KEY = "cicd-agent-api-token";
+
+function authHeaders() {
+  const token = sessionStorage.getItem(TOKEN_KEY);
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
 async function api(method, path, body) {
-  const res = await fetch(path, { method, headers: { "Content-Type": "application/json" },
+  const res = await fetch(path, { method, headers: { "Content-Type": "application/json", ...authHeaders() },
                                   body: body === undefined ? undefined : JSON.stringify(body) });
+  if (res.status === 401) throw new Error("This server requires an API token: enter it on the Repository connection screen.");
   const ct = res.headers.get("content-type") || "";
   const data = ct.includes("json") ? await res.json() : await res.text();
   if (!res.ok) throw new Error(typeof data === "string" ? data : (data.detail?.[0]?.msg || data.detail || res.statusText));
@@ -278,7 +287,7 @@ async function loadHistory() {
   const runs = await api("GET", "/api/runs");
   $("history-body").innerHTML = runs.map((r) => `<tr><td>${esc(r.run_id)}</td><td>${esc(r.repository)}</td><td>${esc(r.output_path)}</td>
     <td class="${cls(r.validation_status)}">${esc(r.validation_status)}</td><td>${esc(r.status)}</td><td>${esc(r.approved_by || "-")}</td>
-    <td><a href="/api/runs/${encodeURIComponent(r.run_id)}/download" target="_blank" rel="noopener">view</a></td></tr>`).join("");
+    <td><button data-view-run="${esc(r.run_id)}">view</button></td></tr>`).join("");
 }
 
 async function loadAudit() {
@@ -289,6 +298,14 @@ async function loadAudit() {
   }).join("");
 }
 
+// Fetched (not a plain link) so the API token header is sent; shown as text, never rendered as HTML.
+async function viewCandidate(runId) {
+  const text = await api("GET", `/api/runs/${encodeURIComponent(runId)}/download`);
+  const url = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));
+  window.open(url, "_blank", "noopener");
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
 // ------------------------------------------------------------------ wiring
 document.addEventListener("click", (ev) => {
   const t = ev.target;
@@ -297,6 +314,7 @@ document.addEventListener("click", (ev) => {
     const s = t.closest("li").dataset.screen;
     if (["connect", "history", "audit"].includes(s) || state.session) show(s);
   }
+  if (t.dataset.viewRun) guarded(() => viewCandidate(t.dataset.viewRun));
   if (t.dataset.del !== undefined) { state.corrections.splice(+t.dataset.del, 1); renderCorrections(); }
   if (t.dataset.delenv !== undefined) { state.environments.splice(+t.dataset.delenv, 1); renderEnvs(); }
   if (t.dataset.tab) {
@@ -356,5 +374,11 @@ $("btn-pr").onclick = () => guarded(createPR);
 $("btn-provider-lint").onclick = () => guarded(providerLint);
 $("pr-scm").onchange = () => { updatePrLabels(); updateApprovalButtons(); };
 
+$("api-token").value = sessionStorage.getItem(TOKEN_KEY) || "";
+$("api-token").onchange = () => {
+  const v = $("api-token").value.trim();
+  if (v) sessionStorage.setItem(TOKEN_KEY, v); else sessionStorage.removeItem(TOKEN_KEY);
+  guarded(async () => { await loadOptions(); notice(v ? "API token set for this tab." : ""); });
+};
 guarded(loadOptions);
 show("connect");

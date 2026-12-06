@@ -408,10 +408,8 @@ def _pkg_json(inv: RepoInventory, wd: str) -> dict | None:
     f = join(wd, "package.json")
     if not inv.exists(f):
         return None
-    try:
-        return json.loads(inv.read_text(f) or "{}")
-    except json.JSONDecodeError:
-        return None
+    from . import pkgjson
+    return pkgjson.parse(inv.read_text(f) or "{}")
 
 
 def _py_manifest_text(inv: RepoInventory, wd: str) -> str:
@@ -486,8 +484,11 @@ def _check_cmd(cmd: str, wd: str, inv: RepoInventory, loc: str) -> list[Issue]:
     elif exe in ("python", "python3") and len(argv) > 2 and argv[1] == "-m":
         mod = argv[2]
         if mod == "pip" and "-r" in argv:
-            f = argv[argv.index("-r") + 1]
-            if not inv.exists(join(wd, f)):
+            i = argv.index("-r")
+            f = argv[i + 1] if i + 1 < len(argv) else None
+            if f is None:
+                issues.append(err("missing-file", f"`{cmd}` has no requirements file after -r."))
+            elif not inv.exists(join(wd, f)):
                 issues.append(err("missing-file", f"Requirements file '{join(wd, f)}' does not exist."))
         elif mod in ("pytest", "ruff", "black", "mypy", "flake8", "build"):
             if mod not in _py_manifest_text(inv, wd) and not (mod == "pytest" and inv.exists(join(wd, "pytest.ini"))):

@@ -55,9 +55,9 @@ def shannon_entropy(s: str) -> float:
 def scan_text(text: str) -> list[Hit]:
     hits: list[Hit] = []
     for i, line in enumerate(text.splitlines(), start=1):
-        if "${{" in line and "secrets." in line and not re.search(r"(AKIA|ghp_|xox[abprs]-|BEGIN .*PRIVATE KEY)", line):
-            # A secret reference, not a value.
-            continue
+        # `${{ secrets.X }}` is a reference, not a value: blank only those spans (keeping columns) so a
+        # literal secret elsewhere on the same line is still found.
+        line = re.sub(r"\$\{\{.*?\}\}", lambda m: " " * len(m.group(0)), line)
         for rule, rx in RULES:
             for m in rx.finditer(line):
                 if rule == "generic-secret-assignment":

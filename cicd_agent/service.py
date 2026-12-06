@@ -112,7 +112,10 @@ class AgentService:
         self.state_dir = Path(state_dir)
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.audit = AuditLog(self.state_dir)
-        self._lock = threading.Lock()
+        self._lock = threading.Lock()  # provider-rejections.json
+        # Install and reject change a run's status: serialise them so two requests for the same run (a
+        # double-click) cannot both pass the "still a candidate" check.
+        self._runs_lock = threading.Lock()
 
     # ------------------------------------------------------------------ analysis
     def analyze(self, repo_path: str, *, user: str | None = None,
@@ -233,16 +236,18 @@ class AgentService:
         Only PASSED and FAILED are recorded, and only when `content` is exactly the saved candidate.
         A FAILED outcome is never replaced: the provider rejected this content, so it must be regenerated.
         """
-        run = self.get_run(run_id)
-        if run.status != "candidate" or content_sha256(content) != run.content_sha256:
+        with self._runs_lock:  # an install in progress must not be overwritten with a stale status
+            run = self.get_run(run_id)
+            if run.status != "candidate" or content_sha256(content) != run.content_sha256:
+                return run
+            if result.status not in ("PASSED", "FAILED") or run.provider_lint == "FAILED":
+                return run
+            run.provider_lint = result.status
+            run.history.append({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                                "event": "provider_lint", "user": user, "outcome": result.status,
+                                "tool": result.tool})
+            self._write_run(run)
             return run
-        if result.status not in ("PASSED", "FAILED") or run.provider_lint == "FAILED":
-            return run
-        run.provider_lint = result.status
-        run.history.append({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                            "event": "provider_lint", "user": user, "outcome": result.status, "tool": result.tool})
-        self._write_run(run)
-        return run
 
     # ------------------------------------------------------------------ candidates
     def save_candidate(self, result: GenerationResult, repo_path: str, *, user: str | None = None,
@@ -280,7 +285,12 @@ class AgentService:
     def install(self, run_id: str, *, approved_by: str, approve: bool,
                 overwrite_existing_approved: bool = False) -> Run:
         """Copy an approved candidate into the repository working tree. Never commits or pushes."""
-        run = self.get_run(run_id)
+        with self._runs_lock:
+            return self._install(run_id, approved_by=approved_by, approve=approve,
+                                 overwrite_existing_approved=overwrite_existing_approved)
+
+    def _install(self, run_id: str, *, approved_by: str, approve: bool, overwrite_existing_approved: bool) -> Run:
+        run = self.get_run(run_id)  # read under the lock: the status is current
         if not approve or not approved_by.strip():
             raise ApprovalError("Installing a candidate requires explicit approval and an approver name.")
         if run.status != "candidate":
@@ -312,6 +322,8 @@ class AgentService:
                 raise ApprovalError(f"{run.output_path} already exists in the repository. Review the diff and "
                                     "approve the overwrite explicitly, or choose a different pipeline name.")
             backup = self.state_dir / "backups" / run_id / run.output_path
+            if backup.exists():  # never replace the copy of the original file
+                raise ApprovalError(f"A backup for run {run_id} already exists; not overwriting it.")
             backup.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(dest, backup)
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -337,6 +349,10 @@ class AgentService:
             raise
 
     def reject(self, run_id: str, *, user: str, reason: str = "") -> Run:
+        with self._runs_lock:
+            return self._reject(run_id, user=user, reason=reason)
+
+    def _reject(self, run_id: str, *, user: str, reason: str) -> Run:
         run = self.get_run(run_id)
         if run.status != "candidate":
             raise ApprovalError(f"Run {run_id} is already {run.status}; only candidates can be rejected.")

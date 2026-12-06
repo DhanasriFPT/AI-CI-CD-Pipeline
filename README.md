@@ -31,7 +31,7 @@ Requires Python 3.11+.
 
 ```bash
 python -m pip install -e ".[test]"          # add ,llm for the optional AI summary
-python -m pytest                            # 554 tests (1 skips where symlinks cannot be created)
+python -m pytest                            # 592 tests (1 skips where symlinks cannot be created)
 ```
 
 Optional: put [`actionlint`](https://github.com/rhysd/actionlint) on `PATH`. The validator uses
@@ -126,6 +126,7 @@ Scans, targets and registries offered in the UI follow the selected provider.
 | `CICD_AGENT_STATE_DIR` | Candidates, backups and `audit.jsonl` (default `.cicd-agent-state`) |
 | `CICD_AGENT_ALLOWED_ROOTS` | Paths the web UI may scan (default: current directory) |
 | `CICD_AGENT_MAX_SESSIONS`, `CICD_AGENT_SESSION_TTL_SECONDS` | Web UI analysis sessions kept in memory: at most 50 by default (the least recently used is dropped) and expired after 7200 s idle (minimum 60). An expired session answers 404; analyse again. Saved candidates and runs are on disk and unaffected |
+| `CICD_AGENT_API_TOKEN` | Optional API token (32+ characters). When set, every `/api/` request needs `Authorization: Bearer <token>`; the web UI has a field for it. Required for `serve --host` on anything but loopback, which is otherwise refused. Generate one with `python -c "import secrets; print(secrets.token_urlsafe(32))"` |
 | `CICD_AGENT_ALLOWED_HOSTS` | Comma-separated host names the web server answers besides `localhost`, `127.0.0.1` and `::1` (needed only when serving beyond loopback; `serve --host <name>` adds that name). Other `Host` headers get 400, which blocks DNS-rebinding pages |
 | `CICD_AGENT_LLM=1` | Enable the optional Claude summary (sends the plan, never secret values, to the Anthropic API) |
 | `GITHUB_TOKEN` | Enables draft pull-request creation (needs contents + pull-requests write on the target repo) |

@@ -190,7 +190,9 @@ def _parse_body(src: str, i: int, parent: Node, top: bool = False) -> int:
 
 
 # ----------------------------------------------------------------------------- literals
-_LIT = re.compile(r"'''(.*?)'''|\"\"\"(.*?)\"\"\"|'((?:[^'\\\n]|\\.)*)'|\"((?:[^\"\\\n]|\\.)*)\"", re.S)
+# Triple-quoted bodies are matched one escape at a time, so an escaped quote just before the closing
+# quotes is not mistaken for the end of the string.
+_LIT = re.compile(r"'''((?:\\.|[^\\])*?)'''|\"\"\"((?:\\.|[^\\])*?)\"\"\"|'((?:[^'\\\n]|\\.)*)'|\"((?:[^\"\\\n]|\\.)*)\"", re.S)
 
 
 def _unescape(s: str) -> str:
@@ -247,4 +249,5 @@ def q(s: str) -> str:
 
 def q3(s: str) -> str:
     """Triple-single-quoted Groovy string (no interpolation; shell sees $VARS)."""
-    return "'''" + s.replace("\\", "\\\\").replace("'''", "\\'\\'\\'") + "'''"
+    # Escape every quote: escaping only ''' let a quote at the end merge with the closing quotes.
+    return "'''" + s.replace("\\", "\\\\").replace("'", "\\'") + "'''"

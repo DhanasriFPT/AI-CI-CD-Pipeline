@@ -20,6 +20,7 @@ from tests.integration.test_install_links import _dir_link
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("CICD_AGENT_ALLOWED_ROOTS", str(tmp_path))
     monkeypatch.delenv("CICD_AGENT_ALLOWED_HOSTS", raising=False)
+    monkeypatch.delenv("CICD_AGENT_API_TOKEN", raising=False)
     return TestClient(create_app(tmp_path / "state"), base_url="http://127.0.0.1:8765")
 
 

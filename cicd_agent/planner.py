@@ -633,15 +633,10 @@ def _var_purpose(v: str) -> str:
 
 
 def _declares_package_manager(root: str, comp_path: str) -> bool:
-    import json
     from pathlib import Path
-    for p in (Path(root) / comp_path / "package.json", Path(root) / "package.json"):
-        try:
-            if json.loads(p.read_text(encoding="utf-8")).get("packageManager"):
-                return True
-        except (OSError, ValueError):
-            continue
-    return False
+
+    from . import pkgjson
+    return pkgjson.declares_package_manager(Path(root) / comp_path / "package.json", Path(root) / "package.json")
 
 
 def _dedupe_required(plan: PipelinePlan) -> None:
