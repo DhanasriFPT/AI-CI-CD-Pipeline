@@ -19,7 +19,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from . import explain
+from . import explain, remote
 from .audit import AuditLog, content_sha256
 from .corrections import Correction, apply as apply_corrections
 from .detectors import analyze, discovery_report
@@ -51,6 +51,9 @@ class Run(BaseModel):
     provider_lint: str | None = None
     approved_by: str | None = None
     jira_issue: str | None = None
+    # The repository URL when repo_path is the agent's own clone of it: install is refused (it would only
+    # change that copy); the change can be proposed as a pull request instead.
+    source_url: str | None = None
     history: list[dict[str, Any]] = Field(default_factory=list)
 
 
@@ -120,7 +123,20 @@ class AgentService:
     # ------------------------------------------------------------------ analysis
     def analyze(self, repo_path: str, *, user: str | None = None,
                 corrections: list[Correction] | None = None) -> tuple[RepoProfile, RepoInventory]:
+        """repo_path: a local directory, or an HTTPS repository URL, which is cloned first (see remote.py)."""
+        source = None
+        if remote.looks_remote(repo_path):
+            source = remote.parse_remote(repo_path)
+            try:
+                repo_path = str(remote.clone(source, self.state_dir))
+            except remote.RemoteError as e:
+                self.audit.record("repository_clone_failed", user=user, repository=source.url, error=str(e))
+                raise
+            self.audit.record("repository_cloned", user=user, repository=source.url, ref=source.ref,
+                              clone=repo_path)
         profile, inv = analyze(repo_path)
+        if source:
+            profile.source = source.as_dict()
         if corrections:
             profile = apply_corrections(profile, corrections)
         self.audit.record("repository_analyzed", user=user, repository=profile.name,
@@ -251,7 +267,7 @@ class AgentService:
 
     # ------------------------------------------------------------------ candidates
     def save_candidate(self, result: GenerationResult, repo_path: str, *, user: str | None = None,
-                       jira_issue: str | None = None) -> Run:
+                       jira_issue: str | None = None, source_url: str | None = None) -> Run:
         if result.pipeline is None or result.validation is None:
             raise ApprovalError("Nothing to save: generation was blocked.")
         if result.validation.status == "INVALID":
@@ -270,7 +286,7 @@ class AgentService:
                   repository=result.plan.repository, repo_path=str(Path(repo_path).resolve()),
                   provider=result.pipeline.provider, output_path=result.pipeline.path,
                   content_sha256=content_sha256(result.pipeline.content),
-                  validation_status=result.validation.status, jira_issue=jira_issue)
+                  validation_status=result.validation.status, jira_issue=jira_issue, source_url=source_url)
         run.history.append({"at": run.created_at, "event": "saved_as_candidate", "user": user})
         self._write_run(run)
         self.audit.record("candidate_saved", user=user, repository=run.repository, provider=run.provider,
@@ -295,6 +311,12 @@ class AgentService:
             raise ApprovalError("Installing a candidate requires explicit approval and an approver name.")
         if run.status != "candidate":
             raise ApprovalError(f"Run {run_id} is already {run.status}.")
+        if run.source_url:
+            self.audit.record("install_refused", user=approved_by, repository=run.repository, run_id=run_id,
+                              reason="repository was analyzed from a URL", approval_decision="refused")
+            raise ApprovalError(f"This repository was analyzed from {run.source_url}, so the agent only has a "
+                                "temporary clone of it. Propose the pipeline as a pull request instead, or analyze "
+                                "a local working copy to write the file there.")
         content = self.candidate_content(run_id)
         if content_sha256(content) != run.content_sha256:
             raise ApprovalError("Candidate file changed after validation; regenerate and re-validate.")

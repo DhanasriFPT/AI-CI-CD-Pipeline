@@ -80,6 +80,10 @@
 | `PNPM_VERSION` required | pnpm project without `packageManager` in package.json | Add `"packageManager": "pnpm@<version>"` or set the variable |
 | Install refused: file already exists | Candidate path matches an existing workflow | Review the Changes tab, then approve the overwrite (a backup is kept) or choose another `--name` |
 | Web UI returns 403 on analyze | Path outside `CICD_AGENT_ALLOWED_ROOTS` | Add the parent folder to the variable and restart |
+| `Could not clone ... does not exist or is private` | Wrong URL, or a private repository while Git credentials are off | Check the URL; for a private repository set `CICD_AGENT_GIT_CREDENTIALS=1` and restart, or clone it yourself and enter the local path |
+| `Only https:// repository URLs are supported` / `SSH URLs are not supported` | `http://`, `git@...` or `ssh://` URL | Use the HTTPS URL, e.g. `https://github.com/owner/repo` |
+| `Remove the user name or token from the URL` | The URL contains `user@` or a token | Remove it; tokens in URLs would be logged. Use `CICD_AGENT_GIT_CREDENTIALS=1` instead |
+| Write to repository working tree is disabled after analysing a URL | The agent only has a temporary clone | Use Create draft pull request, or analyze a local working copy |
 | `provider linted: NOT EXECUTED - not configured` | Linter credentials or CLI missing | Set the variables in the README's provider-linter table (or install the `circleci` CLI), then pass `--provider-lint` |
 | `provider linted: NOT EXECUTED - refused: ... hard-coded secret` | The secret scan found a credential-like value | Remove the value from the file; it is never sent to the provider |
 | `provider linted: NOT EXECUTED - Jenkins returned HTTP 403 (... CSRF crumb ...)` | Jenkins requires a crumb or the user lacks permission | Check the user and API token, and whether the server requires a CSRF crumb for API-token requests; crumb handling is not implemented |

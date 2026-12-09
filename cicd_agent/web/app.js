@@ -2,7 +2,7 @@
 // Workflow UI for the CI/CD Pipeline Generator Agent. All server text is escaped before rendering.
 
 const state = { session: null, options: null, corrections: [], environments: [], result: null, run: null,
-                provider: "github-actions", requirements: null };
+                provider: "github-actions", requirements: null, source: null };
 
 const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -48,6 +48,8 @@ async function guarded(fn) {
 async function analyze() {
   const data = await api("POST", "/api/analyze", { repo_path: $("repo-path").value.trim(), user: $("user-name").value.trim() || null });
   state.session = data.session_id; state.corrections = []; state.result = null; state.run = null;
+  state.source = data.profile.source || null;  // set when the repository was given as a URL and cloned
+  if (state.source) { $("pr-owner").value = state.source.owner; $("pr-repo").value = state.source.repo; }
   renderProfile(data);
   show("analysis");
 }
@@ -55,7 +57,8 @@ async function analyze() {
 function renderProfile(data) {
   const p = data.profile;
   $("repo-badge").textContent = data.repository; $("repo-badge").classList.remove("muted");
-  $("analysis-summary").innerHTML = `<p>${esc(p.files_scanned)} files scanned · ${esc(p.components.length)} component(s) · monorepo: ${p.monorepo ? "yes" : "no"}</p>`;
+  const src = p.source ? `<p>Cloned from <code>${esc(p.source.url)}</code> (${p.source.ref ? "branch " + esc(p.source.ref) : "default branch"}, latest commit only). Pipelines for it can be proposed as pull requests; the agent does not write into its clone.</p>` : "";
+  $("analysis-summary").innerHTML = src + `<p>${esc(p.files_scanned)} files scanned · ${esc(p.components.length)} component(s) · monorepo: ${p.monorepo ? "yes" : "no"}</p>`;
   $("report-body").innerHTML = data.report.map((r) => `<tr><td>${esc(r.area)}</td><td>${esc(r.value)}</td>
      <td>${esc(r.evidence)}</td><td class="${cls(r.status)}">${esc(r.status)}</td><td>${Number(r.confidence).toFixed(2)}</td></tr>`).join("");
   const warn = [...p.warnings, ...p.secret_hits.map((h) => `Possible secret ${h.file}:${h.line} [${h.rule}] ${h.masked}`)];
@@ -97,6 +100,7 @@ function renderProviderOptions() {
   const targets = scmTargets(state.provider);
   $("pr-scm").innerHTML = targets.map((t) => `<option value="${esc(t)}">${esc(SCM_LABEL[t])}</option>`).join("");
   $("pr-scm").hidden = targets.length < 2;
+  if (state.source && targets.includes(state.source.scm)) $("pr-scm").value = state.source.scm;
   updatePrLabels();
 }
 
@@ -230,10 +234,11 @@ function updateApprovalButtons() {
   $("btn-save").disabled = !(ok && $("ack-review").checked && $("ack-secrets").checked && !state.run);
   const lintRejected = state.run?.provider_lint === "FAILED";
   const canAct = state.run && state.run.status === "candidate" && !lintRejected;
-  $("btn-install").disabled = !(canAct && (!r.existing_file || $("ack-overwrite").checked));
+  const cloned = Boolean(state.run?.source_url);
+  $("btn-install").disabled = !(canAct && !cloned && (!r.existing_file || $("ack-overwrite").checked));
   $("btn-pr").disabled = !(canAct && scmConfigured(state.run.provider));
   const why = lintRejected ? "The provider's linter rejected this candidate; fix the errors and generate again." : "";
-  $("btn-install").title = why;
+  $("btn-install").title = why || (cloned ? "Analyzed from a URL: propose a pull request instead (the agent only has a temporary clone)" : "");
   if (lintRejected) $("btn-pr").title = why; else updatePrLabels();
 }
 

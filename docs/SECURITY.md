@@ -404,6 +404,13 @@
   transports. They have not been run against live services.
 - **Trivy is third-party.** `aquasecurity/trivy-action` is SHA-pinned, but review its releases
   before enabling container scanning.
+- **Repository URLs are cloned.** A URL entered in the UI, API or CLI is cloned with Git: HTTPS only
+  (also for redirects and submodules), no credentials in the URL (refused), shallow, without
+  submodules, symlinks, hooks or Git LFS downloads, no interactive prompts, and a time limit. Git's
+  credential helpers are disabled unless `CICD_AGENT_GIT_CREDENTIALS=1`; with it, anyone who can use
+  the API can make the agent clone any repository this machine's Git login can read. A URL is not
+  limited by `CICD_AGENT_ALLOWED_ROOTS`; the clone lives under the state directory. Candidates from a
+  clone cannot be installed (it is a temporary copy); they can only be proposed as pull requests.
 - **Web UI has no authentication.** Keep it on 127.0.0.1 and restrict
   `CICD_AGENT_ALLOWED_ROOTS`. Anyone who can reach the port can analyse allowed paths and save
   candidates.

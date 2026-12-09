@@ -2,6 +2,7 @@
 
   cicd-agent analyze  <repo>                       discovery report (markdown)
   cicd-agent generate <repo> [options]             plan + generate + validate; saves a candidate
+  (<repo>: a local directory, or an https:// URL on GitHub, GitLab or Bitbucket, which is cloned first)
   cicd-agent validate <workflow.yml> [--repo DIR]  validate any GitHub Actions workflow
   cicd-agent providers                             list providers and implementation status
   cicd-agent history | audit                       candidate runs / audit log
@@ -140,9 +141,12 @@ def main(argv: list[str] | None = None) -> int:
                 if res.validation.status == "INVALID":
                     print("\nCandidate NOT saved because validation failed.", file=sys.stderr)
                     return 1
-                run = svc.save_candidate(res, args.repo, user=args.user)
+                run = svc.save_candidate(res, profile.root, user=args.user,
+                                         source_url=(profile.source or {}).get("url"))
                 print(f"\nCandidate saved: {svc.state_dir / 'candidates' / run.run_id / run.output_path}")
-                print("The repository was not modified. Review, then install via the web UI or API with approval.")
+                print("The repository was not modified. Review, then propose it as a pull request via the web UI "
+                      "or API with approval." if run.source_url else
+                      "The repository was not modified. Review, then install via the web UI or API with approval.")
             return 1 if res.validation.status == "INVALID" else 0
 
         if args.cmd == "validate":

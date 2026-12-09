@@ -110,6 +110,8 @@ class RepoProfile(BaseModel):
     monorepo: bool = False
     warnings: list[str] = Field(default_factory=list)
     corrections: list[dict[str, Any]] = Field(default_factory=list)
+    # Set when the repository was given as a URL and cloned: host, scm, owner, repo, ref, url.
+    source: dict[str, Any] | None = None
 
     def component(self, name: str) -> Component | None:
         return next((c for c in self.components if c.name == name), None)

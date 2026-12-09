@@ -2,7 +2,8 @@
 
 Run: cicd-agent serve  (binds 127.0.0.1 by default)
 Repository paths are restricted to CICD_AGENT_ALLOWED_ROOTS (os.pathsep-separated;
-defaults to the current working directory). Requests are answered only for loopback host names and
+defaults to the current working directory). A repository can also be given as an HTTPS URL on a supported
+host: it is cloned into the state directory (see remote.py). Requests are answered only for loopback host names and
 those in CICD_AGENT_ALLOWED_HOSTS (comma-separated), which blocks DNS-rebinding pages.
 The Host check does not authenticate anyone: when CICD_AGENT_API_TOKEN is set, every /api/ request must
 also carry `Authorization: Bearer <token>`. `serve` refuses non-loopback interfaces without a token.
@@ -32,6 +33,7 @@ from .integrations import IntegrationError, build_integrations
 from .plan import PROVIDER_CAPABILITIES, SECURITY_SCANS, Requirements
 from .planner import PlanningError, build_plan
 from .providers import ProviderNotImplemented, UnknownProvider, registry
+from .remote import RemoteError, looks_remote
 from .scanner import ScanError
 from .service import AgentService, ApprovalError, GenerationResult
 
@@ -235,10 +237,11 @@ def create_app(state_dir: str | os.PathLike[str] | None = None, *,
 
     @app.post("/api/analyze")
     def analyze(body: AnalyzeIn):
-        path = _check_path(body.repo_path)
+        # A URL is cloned into the agent's state directory; a local path must be inside the allowed roots.
+        target = body.repo_path.strip() if looks_remote(body.repo_path) else str(_check_path(body.repo_path))
         try:
-            profile, inv = svc.analyze(str(path), user=body.user)
-        except ScanError as e:
+            profile, inv = svc.analyze(target, user=body.user)
+        except (ScanError, RemoteError) as e:
             raise HTTPException(400, str(e)) from e
         sid = uuid.uuid4().hex
         data = {"id": sid, "profile": profile, "original": profile, "inv": inv, "result": None, "user": body.user,
@@ -332,7 +335,8 @@ def create_app(state_dir: str | os.PathLike[str] | None = None, *,
         if not s.get("result"):
             raise HTTPException(400, "Generate a pipeline first.")
         try:
-            run = svc.save_candidate(s["result"], s["profile"].root, user=body.user, jira_issue=body.jira_issue)
+            run = svc.save_candidate(s["result"], s["profile"].root, user=body.user, jira_issue=body.jira_issue,
+                                     source_url=(s["profile"].source or {}).get("url"))
         except ApprovalError as e:
             raise HTTPException(409, str(e)) from e
         s["run_id"] = run.run_id

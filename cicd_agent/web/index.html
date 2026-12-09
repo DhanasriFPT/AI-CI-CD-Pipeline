@@ -33,8 +33,10 @@
 
     <section id="connect" class="screen">
       <h2>Repository connection</h2>
-      <p>Enter a local repository path. The agent reads it; it does not modify it.</p>
-      <label>Repository path <input id="repo-path" placeholder="C:\path\to\repo" autocomplete="off"></label>
+      <p>Enter a local repository path, or the HTTPS URL of a GitHub, GitLab or Bitbucket repository (the agent
+        clones it into its own folder; public repositories only unless the server enables Git credentials). The agent
+        reads the repository; it does not modify it.</p>
+      <label>Repository path or URL <input id="repo-path" placeholder="C:\path\to\repo  or  https://github.com/owner/repo" autocomplete="off"></label>
       <label>Your name (recorded in the audit log) <input id="user-name" autocomplete="off"></label>
       <label>API token <span class="muted">(only if the server sets CICD_AGENT_API_TOKEN; kept for this tab only)</span>
         <input id="api-token" type="password" autocomplete="off"></label>
