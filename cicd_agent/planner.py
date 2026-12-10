@@ -42,8 +42,10 @@ def _tool(run: str, working_dir: str = ".") -> StageCommand:
 _PLAIN_PART = re.compile(r"[A-Za-z0-9._@+-]+")
 _GLOB_PART = re.compile(r"[A-Za-z0-9._@+*-]+")  # artifact paths are globs (target/*.jar)
 # A command word: plain characters, optionally with double-quoted parts that cannot expand anything
-# (no $, backquote, quotes, backslash or braces), e.g. --logger "trx;LogFileName=test-results.trx".
-_WORD = r'(?:[A-Za-z0-9._/:=@+,%-]|"[A-Za-z0-9._/:=@+,%; -]*")+'
+# (no $, backquote, quotes, backslash or braces), e.g. --logger "trx;LogFileName=test-results.trx" or
+# pip's extras ".[dev,test]". Brackets are literal inside double quotes in every shell, and without $ they
+# form no provider expression (Azure's $[ ] needs the $).
+_WORD = r'(?:[A-Za-z0-9._/:=@+,%-]|"[A-Za-z0-9._/:=@+,%;\[\] -]*")+'
 _PLAIN_COMMAND = re.compile(rf"\s*{_WORD}(?:\s+(?:{_WORD}|&&))*\s*")
 
 

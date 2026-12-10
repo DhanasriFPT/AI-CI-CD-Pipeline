@@ -80,3 +80,43 @@ def test_plain_values_quoted_literals_and_user_commands_are_accepted(tmp_path):
     profile, _ = svc.analyze(str(repo), corrections=[Correction(
         component=comp.name, field="command", kind=CommandKind.UNIT_TEST, value="npm test -- --ci | tee out.txt")])
     assert unsafe_repository_values(profile.components[0]) == [], "user-supplied commands are the user's own"
+
+
+PYPROJECT_WITH_EXTRAS = """[project]
+name = "svc"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = ["fastapi"]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+"""
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_pip_extras_install_is_not_blocked(tmp_path, provider):
+    # The agent writes `python -m pip install ".[dev]"` itself; its own check used to block it.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "pyproject.toml").write_text(PYPROJECT_WITH_EXTRAS)
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_x.py").write_text("def test_x():\n    assert True\n")
+    svc = AgentService(tmp_path / "state")
+    profile, inv = svc.analyze(str(repo))
+    comp = profile.components[0]
+    assert comp.commands[CommandKind.INSTALL].run == 'python -m pip install ".[dev]"'
+    assert unsafe_repository_values(comp) == []
+    res = svc.generate(profile, inv, Requirements(provider=provider))
+    assert res.pipeline is not None, res.plan.blocking_issues
+    assert ".[dev]" in res.pipeline.content and res.validation.status != "INVALID"
+
+
+@pytest.mark.parametrize("run", ['pip install "$[x]"', 'pip install ".[dev]$(id)"', "pip install .[dev]",
+                                 'pip install ".[${{x}}]"', 'pip install "[`id`]"'])
+def test_brackets_do_not_open_expressions(tmp_path, run):
+    repo = tmp_path / "repo"
+    _node(repo / "web")
+    profile, _ = AgentService(tmp_path / "state").analyze(str(repo))
+    comp = profile.components[0]
+    comp.commands[CommandKind.INSTALL] = comp.commands[CommandKind.INSTALL].model_copy(update={"run": run})
+    assert unsafe_repository_values(comp), f"{run!r} must still be blocked"
